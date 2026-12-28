@@ -107,9 +107,7 @@ export class Room extends EventEmitter<RoomEvents> {
     if (!current) return;
     this.current = null;
     if (!current.id) return;
-    await current.connection
-      .request('set', `<Disconnect xmlns="beocore.player.1"><connectionId>${escapeXml(current.id)}</connectionId></Disconnect>`)
-      .catch(() => undefined); // gone is gone
+    await this.release(current).catch(() => undefined); // gone is gone
     this.emit('end');
   }
 
@@ -129,6 +127,9 @@ export class Room extends EventEmitter<RoomEvents> {
     const { current } = this;
     if (!current?.id) return;
     try {
+      // The leader counts every Connect. One left open keeps it looking for us long after we are gone, which
+      // blocks its web interface, so the old one is closed first.
+      await this.release(current);
       current.id = await this.ask(current);
     } catch {
       this.finish(current);
@@ -195,6 +196,10 @@ export class Room extends EventEmitter<RoomEvents> {
       case 'GetVolumeRange':
         connection.reply(id, '<GetVolumeRange xmlns="beocore.product.1"><range><minimum>0</minimum><maximum>100</maximum></range></GetVolumeRange>');
         return;
+      case 'Experiences':
+        // What we play ourselves, which is nothing. Without an answer a leader waits, and so does the app.
+        connection.reply(id, '<Experiences xmlns="beocore.player.1"><experienceInfo><list></list></experienceInfo></Experiences>');
+        return;
       case 'ConnectRequest':
         connection.reply(id, '<ConnectRequest xmlns="beocore.player.1"><connected>1</connected></ConnectRequest>');
         void this.join(connection, textOf(body, 'jid') ?? connection.remote ?? '', textOf(body, 'source') ?? '');
@@ -231,6 +236,10 @@ export class Room extends EventEmitter<RoomEvents> {
       this.current = null;
       this.emit('refused', error as Error);
     }
+  }
+
+  private async release({ connection, id }: Current): Promise<void> {
+    await connection.request('set', `<Disconnect xmlns="beocore.player.1"><connectionId>${escapeXml(id ?? this.jid)}</connectionId></Disconnect>`);
   }
 
   /** Asks the leader for its audio. Resolves with the id of the connection. */
