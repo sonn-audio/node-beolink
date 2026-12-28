@@ -49,12 +49,12 @@ async function house() {
     const connection = new Connection(socket, { local: LEADER, remote: jid });
     const audio = createSocket('udp4');
     let sequence = 0;
-    const send = () => {
+    const send = (early = 2_000_000_000n) => {
       const packet = Buffer.alloc(32 + 4248);
       packet.writeUInt16BE(0x1234, 0);
       packet.writeUInt16BE(sequence++, 2);
       packet.writeUInt32BE(0x00011100, 4);
-      packet.writeBigUInt64BE(7_000_000_000n, 8);
+      packet.writeBigUInt64BE(process.hrtime.bigint() + 5_000_000_000n + early, 8);
       for (let i = 32; i < packet.length; i += 2) packet.writeInt16LE(level, i);
       audio.send(packet, beolink.ports.audio, ADDRESS);
     };
@@ -67,6 +67,7 @@ async function house() {
         socket.write(`<iq id="${id}" to="${jid}" from="${LEADER}" type="error"><error type="cancel"><text>Connect failed, error=Device not found in config</text></error></iq>`);
         return;
       }
+      send(-30_000_000_000n); // left over from before
       send(); // audio can be ahead of the answer
       setTimeout(() => connection.reply(id, `<Connect xmlns="beocore.player.1"><connectionId>${jid}</connectionId></Connect>`), 20);
       assert.equal(textOf(body, 'connectionInfo')?.startsWith('FPS://BLC-'), true);
@@ -97,8 +98,9 @@ test('a room is refused until it is registered, then gets the audio, and is refu
   assert.deepEqual(session, { leader: LEADER, address: ADDRESS, source: 'beoradio' });
   leader.send();
   while (heard.length < 2) await once(room, 'audio');
-  assert.deepEqual(heard.map((c) => [c.sequence, c.missing, c.pcm.length]), [[0, 0, 4248], [1, 0, 4248]]);
-  assert.equal(heard[0]!.playAt, 2_000_000_000n);
+  assert.deepEqual(heard.map((c) => [c.sequence, c.missing, c.pcm.length]), [[1, 0, 4248], [2, 0, 4248]]);
+  const early = Number(heard[1]!.playAt! - process.hrtime.bigint()) / 1e6;
+  assert.ok(early > 1500 && early <= 2000, `${early} ms early`);
   assert.equal(textOf(await leader.connection.request('set', '<GetVolume xmlns="beocore.product.1"/>'), 'volume'), '23');
   assert.equal(textOf(await leader.connection.request('set', '<GetVolumeMuted xmlns="beocore.product.1"/>'), 'muted'), '1');
 
@@ -113,26 +115,31 @@ test('a room is refused until it is registered, then gets the audio, and is refu
   await close();
 });
 
-test('two rooms on one address each get their own audio', async () => {
+test('two rooms on one address share what the leader sends, and one can go on without the other', async () => {
   const { beolink, play, close } = await house();
   const rooms = ['90000001', '90000002'].map((serial) => beolink.addRoom({ name: serial, serial }));
-  const heard = rooms.map(() => new Set<number>());
   const leaders = [];
-  for (const [i, room] of rooms.entries()) {
-    room.on('audio', ({ pcm }) => heard[i]!.add(pcm.readInt16LE(0)));
+  for (const room of rooms) {
     await room.register(1);
-    const leader = await play(room.jid, 100 * (i + 1));
+    const leader = await play(room.jid, 100);
     leaders.push(leader);
     const started = once(room, 'session');
     leader.invite();
     await started;
   }
-  for (let i = 0; i < 5; i++) for (const leader of leaders) leader.send();
-  await new Promise((resolve) => setTimeout(resolve, 60));
-  assert.deepEqual(heard, [new Set([100]), new Set([200])]);
+  const heard = rooms.map(() => [] as number[]);
+  rooms.forEach((room, i) => room.on('audio', ({ sequence }) => heard[i]!.push(sequence)));
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 30));
+  // The real one uses a single stream; here both connections count on from the same number, so all comes double.
+  for (let i = 0; i < 3; i++) for (const leader of leaders) leader.send();
+  await settle();
+  assert.deepEqual(heard, [[2, 3, 4], [2, 3, 4]]);
 
   await rooms[0]!.leave();
   assert.deepEqual([leaders[0]!.asked.at(-1), rooms[0]!.session, rooms[1]!.session?.source], ['Disconnect', null, 'beoradio']);
+  leaders[1]!.send();
+  await settle();
+  assert.deepEqual(heard, [[2, 3, 4], [2, 3, 4, 5]]);
   for (const leader of leaders) leader.close();
   await close();
 });

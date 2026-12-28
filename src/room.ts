@@ -116,9 +116,13 @@ export class Room extends EventEmitter<RoomEvents> {
   /** @internal */
   receive(packet: FpsPacket): void {
     const { current } = this;
-    const missing = current?.sequence.next(packet.sequence) ?? null;
-    if (!current || missing === null) return;
-    const chunk = { ...packet, missing, playAt: this.link.toLocal(packet.presentationTime) };
+    if (!current) return;
+    const playAt = this.link.toLocal(packet.presentationTime);
+    // A leader can begin with a packet left over from what it played before, with a moment long gone.
+    if (!current.sequence.started && playAt !== null && playAt < process.hrtime.bigint()) return;
+    const missing = current.sequence.next(packet.sequence);
+    if (missing === null) return;
+    const chunk = { ...packet, missing, playAt };
     if (current.id) this.emit('audio', chunk);
     else if (current.early.length < 200) current.early.push(chunk);
   }

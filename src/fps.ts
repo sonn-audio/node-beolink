@@ -34,6 +34,10 @@ export function parseFps(data: Buffer): FpsPacket | null {
 export class FpsSequence {
   private last: number | null = null;
 
+  get started(): boolean {
+    return this.last !== null;
+  }
+
   /** The number of packets missing before this one, or null when it should be dropped. */
   next(sequence: number): number | null {
     if (this.last === null) {

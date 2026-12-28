@@ -28,8 +28,6 @@ export class Beolink {
   private readonly rooms = new Map<string, Room>();
   private readonly discovery: Discovery;
   private readonly sockets = new Set<Socket>();
-  /** Which room the audio from an address and port belongs to. */
-  private readonly flows = new Map<string, Room>();
   private servers: Server[] = [];
   private audio: UdpSocket | null = null;
   private xmppPort = 0;
@@ -70,7 +68,6 @@ export class Beolink {
     const { audio } = this;
     this.audio = null;
     if (audio) await new Promise<void>((resolve) => audio.close(() => resolve()));
-    this.flows.clear();
   }
 
   addRoom(product: Product): Room {
@@ -81,7 +78,6 @@ export class Beolink {
     );
     if (this.rooms.has(room.jid)) throw new Error(`there is already a room with serial ${product.serial}`);
     this.rooms.set(room.jid, room);
-    room.on('end', () => this.forget(room));
     if (this.audio) this.discovery.announce(product, this.xmppPort);
     return room;
   }
@@ -90,11 +86,6 @@ export class Beolink {
     if (!this.rooms.delete(room.jid)) return;
     this.discovery.withdraw(room.product);
     await room.leave();
-    this.forget(room);
-  }
-
-  private forget(room: Room): void {
-    for (const [flow, owner] of this.flows) if (owner === room) this.flows.delete(flow);
   }
 
   private track(socket: Socket): void {
@@ -121,7 +112,10 @@ export class Beolink {
     const socket = createSocket('udp4');
     socket.on('message', (data, from) => {
       const packet = parseFps(data);
-      if (packet) this.roomFor(from.address, from.port)?.receive(packet);
+      if (!packet) return;
+      // A leader plays one thing at a time, and sends it to an address, not to a room: it is for every room
+      // that listens to this leader. Should it come once for each, the rooms drop what they already have.
+      for (const room of this.rooms.values()) if (room.audioFrom === from.address) room.receive(packet);
     });
     return new Promise((resolve, reject) => {
       socket.once('error', reject);
@@ -137,23 +131,6 @@ export class Beolink {
         resolve(socket.address().port);
       });
     });
-  }
-
-  // The packets do not say which room they are for. A leader that plays to two rooms is expected to use
-  // a port of its own for each, so a new port goes to the room that has waited longest.
-  // Not yet seen with real products.
-  private roomFor(address: string, port: number): Room | undefined {
-    const flow = `${address}:${port}`;
-    const known = this.flows.get(flow);
-    if (known?.audioFrom === address) return known;
-    const listening = [...this.rooms.values()].filter((room) => room.audioFrom === address);
-    const taken = new Set(this.flows.values());
-    const room = listening.find((candidate) => !taken.has(candidate)) ?? (listening.length === 1 ? listening[0] : undefined);
-    if (room) {
-      this.forget(room);
-      this.flows.set(flow, room);
-    }
-    return room;
   }
 
   private accept(socket: Socket): void {
