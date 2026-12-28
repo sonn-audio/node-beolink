@@ -25,6 +25,8 @@ export class Connection extends EventEmitter<ConnectionEvents> {
   /** Our own jid. On a stream the other side opened, the jid it asked for. */
   local: string | undefined;
   remote: string | undefined;
+  /** Whether the other product opened it. */
+  readonly theirs: boolean;
   readonly address: string;
   private readonly reader = new StanzaReader();
   private readonly decoder = new StringDecoder('utf8');
@@ -39,6 +41,7 @@ export class Connection extends EventEmitter<ConnectionEvents> {
     super();
     this.local = ends.local;
     this.remote = ends.remote;
+    this.theirs = !ends.remote;
     this.address = (socket.remoteAddress ?? '').replace('::ffff:', '');
     socket.setNoDelay(true);
     socket.setKeepAlive(true, 20_000);
@@ -92,6 +95,11 @@ export class Connection extends EventEmitter<ConnectionEvents> {
   notify(content: string): void {
     if (!this.socket.writable) return;
     this.socket.write(`<message to="${escapeXml(this.remote ?? '')}" from="${escapeXml(this.local ?? '')}"><body>${content}</body></message>`);
+  }
+
+  /** Ends it when we opened it. One the other product opened is its to end. */
+  done(): void {
+    if (!this.theirs) this.end();
   }
 
   end(): void {

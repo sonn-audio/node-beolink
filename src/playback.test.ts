@@ -70,6 +70,7 @@ async function house({ asks = true, clock: known = true } = {}) {
     announce: () => undefined,
     withdraw: () => undefined,
     find: (jid) => (LISTENERS.includes(jid) ? { address: ADDRESS, port } : undefined),
+    products: () => [],
     keeper: () => undefined,
   };
   const clock: Clock = {

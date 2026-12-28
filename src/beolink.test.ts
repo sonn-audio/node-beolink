@@ -19,10 +19,21 @@ async function house() {
   const known = new Map<string, string>();
   const gone = new Map<string, number>();
   const writes: string[] = [];
+  const closed: string[] = [];
   const keeper = createServer((socket) => {
     const connection = new Connection(socket);
     connection.on('open', () => connection.start());
     connection.on('request', ({ id, element, body }) => {
+      if (element === 'Disconnect') {
+        closed.push(textOf(body, 'connectionId')!);
+        connection.reply(id, '<Disconnect/>');
+        return;
+      }
+      if (element === '_notification-unsubscribe') {
+        closed.push(element);
+        connection.reply(id, '<_notification-unsubscribe/>');
+        return;
+      }
       if (element === '_notification-subscribe') {
         const entries = [...known.values()].join('');
         const deleted = [...gone].map(([jid, revision]) => `<item name="${jid.replaceAll('.', '%2E')}"><data>${revision}</data></item>`).join('');
@@ -51,6 +62,7 @@ async function house() {
     announce: () => undefined,
     withdraw: () => undefined,
     find: (jid) => (jid === KEEPER ? place : undefined),
+    products: () => [KEEPER],
     keeper: () => KEEPER,
   };
   // The products are five seconds ahead of us.
@@ -92,7 +104,7 @@ async function house() {
     const invite = () => connection.request('set', `<ConnectRequest xmlns="beocore.player.1"><uniqueSourceId><source>beoradio</source><jid>${LEADER}</jid></uniqueSourceId></ConnectRequest>`);
     return { connection, invite, send, asked, close: () => { audio.close(); connection.end(); } };
   };
-  return { beolink, play, writes, close: async () => { await beolink.stop(); keeper.close(); } };
+  return { beolink, play, writes, closed, close: async () => { await beolink.stop(); keeper.close(); } };
 }
 
 test('a room is refused until it is registered, then gets the audio, and is refused again after', async () => {
@@ -152,7 +164,7 @@ test('two rooms on one address share what the leader sends, and one can go on wi
   assert.deepEqual(heard, [[2, 3, 4], [2, 3, 4]]);
 
   await rooms[0]!.leave();
-  assert.deepEqual([leaders[0]!.asked.at(-1), rooms[0]!.session, rooms[1]!.session?.source], ['Disconnect', null, 'beoradio']);
+  assert.deepEqual([leaders[0]!.asked.slice(-2), rooms[0]!.session, rooms[1]!.session?.source], [['Disconnect', '_notification-unsubscribe'], null, 'beoradio']);
   await settle();
   // The leader stopped for both, so the one that stays asked again. The imitation answers that with a packet.
   assert.deepEqual(leaders[1]!.asked.filter((element) => /onnect$/.test(element)), ['Connect', 'Disconnect', 'Connect']);
@@ -192,5 +204,37 @@ test('registering reads the revision, writes once, and follows a new name', asyn
   await beolink.addRoom({ name: 'Overloop', serial: '90000001' }).register();
   // 43 belonged to a room that is gone, and is still taken.
   assert.deepEqual(writes, ['Erase 90000001 42', 'Insert 90000001 44']);
+  await close();
+});
+
+test('what a crash left open at a product is closed once, before anything else', async () => {
+  const { beolink, writes, closed, close } = await house();
+  const room = beolink.addRoom({ name: 'Zolder', serial: '90000004' });
+  assert.deepEqual(closed, []);
+  await room.register();
+  assert.deepEqual([closed, writes.length], [[room.jid, '_notification-unsubscribe'], 1]);
+  await room.register();
+  await beolink.removeRoom(room);
+  assert.equal(closed.length, 2);
+  await close();
+});
+
+test('a product that called us is asked on its own connection', async () => {
+  const { beolink, close } = await house();
+  const room = beolink.addRoom({ name: 'Zolder', serial: '90000005' });
+  const socket = connect(beolink.ports.xmpp, ADDRESS);
+  await once(socket, 'connect');
+  const keeper = new Connection(socket, { local: KEEPER, remote: room.jid });
+  const asked: string[] = [];
+  keeper.on('request', ({ id, element }) => {
+    asked.push(element);
+    keeper.reply(id, `<${element}/>`);
+  });
+  keeper.start();
+  await keeper.request('set', '<GetVolume xmlns="beocore.product.1"/>');
+  await beolink.removeRoom(room);
+  assert.deepEqual(asked, ['Disconnect', '_notification-unsubscribe']);
+  assert.equal(socket.destroyed, false);
+  keeper.end();
   await close();
 });

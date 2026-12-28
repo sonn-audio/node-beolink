@@ -30,6 +30,8 @@ export class Beolink {
   private readonly rooms = new Map<string, Room>();
   private readonly discovery: Discovery;
   private readonly sockets = new Set<Socket>();
+  /** What the products opened to our rooms. */
+  private readonly theirs = new Set<Connection>();
   private servers: Server[] = [];
   private audio: UdpSocket | null = null;
   private xmppPort = 0;
@@ -78,7 +80,7 @@ export class Beolink {
   addRoom(product: Product): Room {
     const room = new Room(
       product,
-      { connect: (jid, from) => this.connect(jid, from), keeper: () => this.discovery.keeper(), clock: this.clock, audioPort: this.options.ports?.peerAudio ?? FPS_PORT, webPort: this.options.ports?.peerWeb ?? WEB_PORT },
+      { connect: (jid, from) => this.connect(jid, from), keeper: () => this.discovery.keeper(), products: () => this.discovery.products(), clock: this.clock, audioPort: this.options.ports?.peerAudio ?? FPS_PORT, webPort: this.options.ports?.peerWeb ?? WEB_PORT },
       this.options.renderDelayMs ?? 0,
     );
     if (this.rooms.has(room.jid)) throw new Error(`there is already a room with serial ${product.serial}`);
@@ -97,8 +99,8 @@ export class Beolink {
 
   async removeRoom(room: Room): Promise<void> {
     if (!this.rooms.delete(room.jid)) return;
-    this.discovery.withdraw(room.product);
     await room.close();
+    this.discovery.withdraw(room.product);
   }
 
   private track(socket: Socket): void {
@@ -154,12 +156,17 @@ export class Beolink {
         socket.destroy();
         return;
       }
+      this.theirs.add(connection);
+      connection.once('close', () => this.theirs.delete(connection));
       room.attach(connection);
       connection.start();
     });
   }
 
   private async connect(jid: string, from: string): Promise<Connection> {
+    // A product keeps one connection to another, and answers there whatever we ask it on a second one. It comes
+    // back by itself when it sees a room again that it played to before.
+    for (const connection of this.theirs) if (connection.local === from && connection.remote === jid) return connection;
     const place = this.discovery.find(jid);
     if (!place) throw new Error(`${jid} is not on the network`);
     const socket = connect({ host: place.address, port: place.port });

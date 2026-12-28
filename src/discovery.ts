@@ -10,6 +10,8 @@ export interface Discovery {
   withdraw(product: Product): void;
   /** The address of a product, or undefined when it is not on the network. */
   find(jid: string): { address: string; port: number } | undefined;
+  /** The jids of the other products on the network. */
+  products(): string[];
   /** The jid of the product that keeps the shared configuration. */
   keeper(): string | undefined;
 }
@@ -59,7 +61,7 @@ export class MdnsDiscovery implements Discovery {
     if (!socket) return;
     for (const timer of this.timers) clearTimeout(timer);
     this.timers = [];
-    this.send([], [...this.own.values()].flat().map(gone));
+    this.send([], farewell([...this.own.values()].flat()));
     this.socket = null;
     await new Promise<void>((resolve) => setTimeout(() => socket.close(() => resolve()), 50));
   }
@@ -89,14 +91,25 @@ export class MdnsDiscovery implements Discovery {
     const records = this.own.get(jid);
     if (!records) return;
     this.own.delete(jid);
-    this.send([], records.map(gone));
+    this.send([], farewell(records));
   }
 
   find(jid: string): { address: string; port: number } | undefined {
-    const service = this.lookup([jid, ...BEOCORE], SRV);
-    if (service?.type !== SRV) return undefined;
+    const service = this.services().find(({ name }) => plainJid(name[0]!) === jid);
+    if (!service) return undefined;
     const host = this.lookup(service.target, A);
     return host?.type === A ? { address: host.address, port: service.port } : undefined;
+  }
+
+  products(): string[] {
+    return [...new Set(this.services().map(({ name }) => plainJid(name[0]!)))].filter((jid) => !this.own.has(jid) && this.find(jid));
+  }
+
+  private services(): Extract<DnsRecord, { type: typeof SRV }>[] {
+    const now = Date.now();
+    return [...this.seen.values()].flatMap(({ record, until }) =>
+      until > now && record.type === SRV && nameKey(record.name.slice(1)) === nameKey(BEOCORE) ? [record] : [],
+    );
   }
 
   keeper(): string | undefined {
@@ -189,4 +202,12 @@ export class MdnsDiscovery implements Discovery {
   }
 }
 
-const gone = (record: DnsRecord): DnsRecord => ({ ...record, ttl: 0 });
+/** @internal The jid in the name of a service. A product that finds its name taken goes on with a number behind it: `jid (2)`. */
+export const plainJid = (instance: string): string => instance.replace(/ \(\d+\)$/, '');
+
+/**
+ * @internal What to say when a product goes. Not that its address is gone: a product that had a connection with it
+ * looks the address up once more, and when that was just withdrawn its overview of the other products, its sessions
+ * and its notifications all stand still. The address runs out by itself.
+ */
+export const farewell = (records: readonly DnsRecord[]): DnsRecord[] => records.filter(({ type }) => type !== A).map((record) => ({ ...record, ttl: 0 }));

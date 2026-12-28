@@ -106,7 +106,7 @@ export class Playback extends EventEmitter<PlaybackEvents> {
       );
       await joined;
     } catch (error) {
-      if (!this.listening.has(jid)) connection.end();
+      if (!this.listening.has(jid)) connection.done();
       throw error;
     } finally {
       clearTimeout(timer);

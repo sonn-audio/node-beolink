@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { farewell, plainJid } from './discovery.js';
 import { A, decode, encode, PTR, SRV, TXT, type DnsRecord } from './dns.js';
 import { FpsSequence, parseFps, startPacket } from './fps.js';
 import { jidOf } from './product.js';
@@ -86,4 +87,18 @@ test('the shared configuration is read, with the revision of what is gone and of
   assert.deepEqual([...read('').products], [[jidOf(product), { name: 'Eet & leef', renderDelayMs: 40, revision: 7 }]]);
   assert.deepEqual([read('').revision, read(deleted).revision, read(deleted).products.size], [8, 9, 1]);
   assert.deepEqual(parseConfiguration('<Subscribe><config></config></Subscribe>'), { revision: 0, products: new Map() });
+});
+
+test('a product that goes takes back its service, not its address', () => {
+  const name = ['x', 'local'];
+  const left = farewell([
+    { name, type: PTR, ttl: 120, target: name },
+    { name, type: A, ttl: 120, address: '192.0.2.1' },
+  ]);
+  assert.deepEqual(left, [{ name, type: PTR, ttl: 0, target: name }]);
+});
+
+test('a product with a number behind its name is still that product', () => {
+  const jid = '3051.1293042.11111111@products.bang-olufsen.com';
+  assert.deepEqual([plainJid(jid), plainJid(`${jid} (2)`)], [jid, jid]);
 });

@@ -54,6 +54,7 @@ interface Current extends Session {
 export interface RoomLink {
   connect(jid: string, from: string): Promise<Connection>;
   keeper(): string | undefined;
+  products(): string[];
   readonly clock: Clock;
   readonly audioPort: number;
   readonly webPort: number;
@@ -65,6 +66,8 @@ export class Room extends EventEmitter<RoomEvents> {
   volume: Volume = { level: 0, muted: false };
   private current: Current | null = null;
   private playback: Playback | null = null;
+  /** The products that have nothing open for us from an earlier life. */
+  private readonly settled = new Set<string>();
 
   /** @internal Made by `Beolink.addRoom`. */
   constructor(
@@ -87,6 +90,7 @@ export class Room extends EventEmitter<RoomEvents> {
    * Writes only when the entry is not there yet or no longer right.
    */
   async register(): Promise<void> {
+    await this.settle();
     await this.withKeeper(async (connection) => {
       const { revision, products } = parseConfiguration(await connection.request('set', CONFIGURATION_REQUEST));
       const entry = products.get(this.jid);
@@ -125,6 +129,7 @@ export class Room extends EventEmitter<RoomEvents> {
   /** @internal Ends all this room does with other products. */
   async close(): Promise<void> {
     await Promise.all([this.leave(), this.playback?.stop()]);
+    await this.settle();
   }
 
   /** Steps out of the session. */
@@ -133,7 +138,7 @@ export class Room extends EventEmitter<RoomEvents> {
     if (!current) return;
     this.current = null;
     if (!current.id) return;
-    await this.release(current).catch(() => undefined); // gone is gone
+    await this.signOff(current.connection, current.id).catch(() => undefined); // gone is gone
     this.emit('end');
   }
 
@@ -182,6 +187,28 @@ export class Room extends EventEmitter<RoomEvents> {
     else if (current.early.length < 200) current.early.push(chunk);
   }
 
+  /**
+   * Closes what we may have left open when we were cut off before. To a leader with nothing open it means nothing.
+   */
+  private async settle(): Promise<void> {
+    const products = this.link.products().filter((jid) => !this.settled.has(jid) && jid !== this.current?.leader);
+    await Promise.all(
+      products.map(async (jid) => {
+        try {
+          const connection = await this.link.connect(jid, this.jid);
+          try {
+            await this.signOff(connection, this.jid);
+            this.settled.add(jid);
+          } finally {
+            connection.done();
+          }
+        } catch {
+          // Not there, or not one that plays to others. It gets another chance when we close.
+        }
+      }),
+    );
+  }
+
   private async withKeeper(work: (connection: Connection) => Promise<void>): Promise<void> {
     const keeper = this.link.keeper();
     if (!keeper) throw new Error('no product on the network keeps the shared configuration');
@@ -189,7 +216,7 @@ export class Room extends EventEmitter<RoomEvents> {
     try {
       await work(connection);
     } finally {
-      connection.end();
+      connection.done();
     }
   }
 
@@ -246,7 +273,7 @@ export class Room extends EventEmitter<RoomEvents> {
   private async join(invited: Connection, leader: string, source: string): Promise<void> {
     let mine: Current | null = null;
     try {
-      await this.close();
+      await Promise.all([this.leave(), this.playback?.stop()]);
       const connection = leader === invited.remote ? invited : await this.link.connect(leader, this.jid);
       mine = { leader, source, connection, address: connection.address, id: null, sequence: new FpsSequence(), early: [] };
       this.current = mine;
@@ -267,7 +294,21 @@ export class Room extends EventEmitter<RoomEvents> {
   }
 
   private async release({ connection, id }: Current): Promise<void> {
-    await connection.request('set', `<Disconnect xmlns="beocore.player.1"><connectionId>${escapeXml(id ?? this.jid)}</connectionId></Disconnect>`);
+    await this.disconnect(connection, id ?? this.jid);
+  }
+
+  /**
+   * Ends the audio and the notifications we asked for. A leader keeps on telling who subscribed, also when that
+   * one crashed. Once our name is gone it looks for us without end, and its web interface, and with that the
+   * B&O app, hangs.
+   */
+  private async signOff(connection: Connection, id: string): Promise<void> {
+    await this.disconnect(connection, id);
+    await connection.request('set', '<_notification-unsubscribe xmlns="beocore.notifications.1"></_notification-unsubscribe>');
+  }
+
+  private async disconnect(connection: Connection, id: string): Promise<void> {
+    await connection.request('set', `<Disconnect xmlns="beocore.player.1"><connectionId>${escapeXml(id)}</connectionId></Disconnect>`);
   }
 
   /** Asks the leader for its audio. Resolves with the id of the connection. */
