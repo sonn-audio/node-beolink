@@ -62,6 +62,28 @@ The products share one configuration, and one of them keeps it (`_beoconfig._tcp
 
 Every value in the configuration has a revision number, which counts up for the whole house. `register` reads the configuration first and takes the next one. It writes nothing when the room is already there as it should be.
 
+## A product itself
+
+What a product plays, its volume and its controls go over its own web interface (TCP 8080). That needs no room, and works for whatever the product plays:
+
+```ts
+import { WebProduct } from '@sonn-audio/node-beolink';
+
+const shape = new WebProduct('192.168.1.120');
+shape.on('news', (news) => {
+  if (news.type === 'volume') console.log(news.level, 'of', news.maximum);
+  if (news.type === 'track') console.log(news.title, news.artist);
+});
+shape.on('offline', ({ reason, retryMs }) => console.log(reason, retryMs));
+shape.start(); // begins with how things are now, until stop()
+
+await shape.command('next');
+await shape.setLevel(30);
+await shape.stepLevel(-2);
+```
+
+`news` is one of `source`, `track`, `station`, `progress`, `ended` and `volume`. The address can also be a function, for a product that gets another one. BeoLink itself only tells the volume when it is asked, so to follow it you need this.
+
 ## How far it is
 
 | Part | State |
@@ -74,7 +96,7 @@ Every value in the configuration has a revision number, which counts up for the 
 | Mozart products (Beosound Level, Balance, ...) as leader | not tried; expected to use this same transport for older listeners |
 | Networks without a product that keeps the configuration | not known |
 
-Controlling B&O products is not part of this package. Rooms do not show up in the B&O app.
+Rooms do not show up in the B&O app.
 
 ## Develop
 
