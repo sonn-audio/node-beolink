@@ -31,6 +31,7 @@ export class Beolink {
   private servers: Server[] = [];
   private audio: UdpSocket | null = null;
   private xmppPort = 0;
+  private stopping = false;
 
   constructor(private readonly options: BeolinkOptions) {
     this.discovery = options.discovery ?? new MdnsDiscovery(options.address);
@@ -59,6 +60,7 @@ export class Beolink {
   }
 
   async stop(): Promise<void> {
+    this.stopping = true;
     await Promise.all([...this.rooms.values()].map((room) => room.leave()));
     await this.discovery.stop();
     await this.clock.stop();
@@ -68,6 +70,7 @@ export class Beolink {
     const { audio } = this;
     this.audio = null;
     if (audio) await new Promise<void>((resolve) => audio.close(() => resolve()));
+    this.stopping = false;
   }
 
   addRoom(product: Product): Room {
@@ -78,6 +81,14 @@ export class Beolink {
     );
     if (this.rooms.has(room.jid)) throw new Error(`there is already a room with serial ${product.serial}`);
     this.rooms.set(room.jid, room);
+    // The leader stops its stream to our address when one room leaves. The rooms that stay ask again at once:
+    // the audio is two seconds early, so nothing is heard of it.
+    let address: string | null = null;
+    room.on('session', (session) => (address = session.address));
+    room.on('end', () => {
+      if (this.stopping) return;
+      for (const other of this.rooms.values()) if (other !== room && other.audioFrom === address) void other.renew();
+    });
     if (this.audio) this.discovery.announce(product, this.xmppPort);
     return room;
   }

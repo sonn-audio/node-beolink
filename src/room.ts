@@ -105,11 +105,12 @@ export class Room extends EventEmitter<RoomEvents> {
   async leave(): Promise<void> {
     const { current } = this;
     if (!current) return;
-    this.finish(current);
+    this.current = null;
     if (!current.id) return;
     await current.connection
       .request('set', `<Disconnect xmlns="beocore.player.1"><connectionId>${escapeXml(current.id)}</connectionId></Disconnect>`)
       .catch(() => undefined); // gone is gone
+    this.emit('end');
   }
 
   /** @internal */
@@ -121,6 +122,17 @@ export class Room extends EventEmitter<RoomEvents> {
     connection.on('close', () => {
       if (this.current?.connection === connection) this.finish(this.current);
     });
+  }
+
+  /** @internal Asks for the audio again, within the same session. */
+  async renew(): Promise<void> {
+    const { current } = this;
+    if (!current?.id) return;
+    try {
+      current.id = await this.ask(current);
+    } catch {
+      this.finish(current);
+    }
   }
 
   /** @internal The address this room expects audio from. */
@@ -209,13 +221,9 @@ export class Room extends EventEmitter<RoomEvents> {
         'set',
         '<_notification-subscribe xmlns="beocore.notifications.1"><_notification-filter><Filter><Filter><includeKindFilter><item>playing</item><item>source</item></includeKindFilter><excludeTypeFilter></excludeTypeFilter></Filter></Filter></_notification-filter></_notification-subscribe>',
       );
-      const schemes = '<?xml version="1.0" encoding="utf-8"?>\n<CpCapabilities><ProtectionSchemes><Scheme>NONE</Scheme></ProtectionSchemes></CpCapabilities>';
-      const answer = await connection.request(
-        'set',
-        `<Connect xmlns="beocore.player.1"><sourceId>${escapeXml(source)}</sourceId><connectionInfo>FPS://${hostOf(this.product)}</connectionInfo><contentProtectionInfo>${escapeXml(schemes)}</contentProtectionInfo><uniqueSourceId><source>${escapeXml(source)}</source><jid>${escapeXml(leader)}</jid></uniqueSourceId></Connect>`,
-      );
+      const id = await this.ask(mine);
       if (this.current !== mine) return;
-      mine.id = textOf(answer, 'connectionId') ?? this.jid;
+      mine.id = id;
       this.emit('session', { leader, address: mine.address, source });
       for (const chunk of mine.early.splice(0)) this.emit('audio', chunk);
     } catch (error) {
@@ -223,6 +231,16 @@ export class Room extends EventEmitter<RoomEvents> {
       this.current = null;
       this.emit('refused', error as Error);
     }
+  }
+
+  /** Asks the leader for its audio. Resolves with the id of the connection. */
+  private async ask({ connection, leader, source }: Current): Promise<string> {
+    const schemes = '<?xml version="1.0" encoding="utf-8"?>\n<CpCapabilities><ProtectionSchemes><Scheme>NONE</Scheme></ProtectionSchemes></CpCapabilities>';
+    const answer = await connection.request(
+      'set',
+      `<Connect xmlns="beocore.player.1"><sourceId>${escapeXml(source)}</sourceId><connectionInfo>FPS://${hostOf(this.product)}</connectionInfo><contentProtectionInfo>${escapeXml(schemes)}</contentProtectionInfo><uniqueSourceId><source>${escapeXml(source)}</source><jid>${escapeXml(leader)}</jid></uniqueSourceId></Connect>`,
+    );
+    return textOf(answer, 'connectionId') ?? this.jid;
   }
 
   private finish(session: Current): void {

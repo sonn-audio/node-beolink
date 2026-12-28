@@ -6,8 +6,9 @@ export const FPS_FORMAT = { sampleRate: 44_100, channels: 2, bitDepth: 16 } as c
 
 const HEADER = 32;
 const MAGIC = 0x1234;
-// Both seen from a BeoSound Core with the same content; what sets them apart is not known.
-const AUDIO_TYPES = new Set([0x00011100, 0x00012100]);
+// The first half of the type tells audio from the rest. The second half differs from one stream to the next
+// (0x1100, 0x2100 and 0x0900 so far, from the same product and with the same kind of audio).
+const AUDIO = 0x0001;
 
 export interface FpsPacket {
   sequence: number;
@@ -21,7 +22,7 @@ export interface FpsPacket {
 
 /** Null for a packet that carries no audio. */
 export function parseFps(data: Buffer): FpsPacket | null {
-  if (data.length <= HEADER || data.readUInt16BE(0) !== MAGIC || !AUDIO_TYPES.has(data.readUInt32BE(4))) return null;
+  if (data.length <= HEADER || data.readUInt16BE(0) !== MAGIC || data.readUInt16BE(4) !== AUDIO) return null;
   return {
     sequence: data.readUInt16BE(2),
     presentationTime: data.readBigUInt64BE(8),

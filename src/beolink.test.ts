@@ -153,9 +153,12 @@ test('two rooms on one address share what the leader sends, and one can go on wi
 
   await rooms[0]!.leave();
   assert.deepEqual([leaders[0]!.asked.at(-1), rooms[0]!.session, rooms[1]!.session?.source], ['Disconnect', null, 'beoradio']);
+  await settle();
+  // The leader stopped for both, so the one that stays asked again. The imitation answers that with a packet.
+  assert.equal(leaders[1]!.asked.filter((element) => element === 'Connect').length, 2);
   leaders[1]!.send();
   await settle();
-  assert.deepEqual(heard, [[2, 3, 4], [2, 3, 4, 5]]);
+  assert.deepEqual(heard, [[2, 3, 4], [2, 3, 4, 5, 6, 7]]);
   for (const leader of leaders) leader.close();
   await close();
 });

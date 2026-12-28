@@ -61,6 +61,8 @@ test('audio packets are read and other packets are left alone', () => {
   packet.writeInt16LE(-2, 32);
   const read = parseFps(packet)!;
   assert.deepEqual([read.sequence, read.presentationTime, read.position, read.pcm.length, read.pcm.readInt16LE(0)], [65535, 8_240_000_000_123n, 24_081_633n, 8, -2]);
+  packet.writeUInt32BE(0x00010900, 4);
+  assert.notEqual(parseFps(packet), null);
   packet.writeUInt32BE(0x00020200, 4);
   assert.equal(parseFps(packet), null);
   assert.equal(parseFps(Buffer.alloc(16)), null);

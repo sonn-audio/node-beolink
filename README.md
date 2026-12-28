@@ -46,7 +46,7 @@ Every value in the configuration has a revision number, which counts up for the 
 | Finding products, being found | works with real products |
 | Registering, session, audio | works with a BeoSound Core as leader and a BeoVision Eclipse as keeper |
 | Following the PTP clock | works with a real product as master |
-| Several rooms on one address | works; a leader sends one stream to an address. When one room leaves, a BeoSound Core stops the stream for the others too: to do |
+| Several rooms on one address | works; a leader sends one stream to an address, and names only one of the rooms there as listener |
 | Mozart products (Beosound Level, Balance, ...) as leader | not tried; expected to use this same transport for older listeners |
 | Networks without a product that keeps the configuration | not known |
 
