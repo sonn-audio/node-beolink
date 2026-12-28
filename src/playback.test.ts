@@ -212,3 +212,23 @@ test('a room that only plays to others turns an invitation away, and plays on', 
   await playback.stop();
   await close();
 });
+
+test('the products hear what plays, once for a track, and how far it is, once for a second', async () => {
+  const { room, links, statuses, close } = await house();
+  const playback = await room.play();
+  playback.nowPlaying({ title: 'Rock & roll', artist: 'A', duration: 200 }, 3.2);
+  await playback.invite(FIRST);
+  await settle();
+  assert.match(statuses[0]!, /<type>NOW_PLAYING_STORED_MUSIC<.*<name>Rock &amp; roll<\/name><duration>200<.*<position>3<\/position><totalDuration>200</);
+  const heard: string[] = [];
+  links.get(FIRST)!.on('notification', (body) => heard.push(body));
+  playback.nowPlaying({ title: 'Rock & roll', artist: 'A', duration: 200 }, 3.9);
+  playback.nowPlaying({ title: 'Rock & roll', artist: 'A', duration: 200 }, 4);
+  playback.nowPlaying({ title: 'News', image: 'http://x/y.png?a=1&b=2' }, 0);
+  await settle();
+  assert.deepEqual(heard.map((body) => /<type>([A-Z_]+)</.exec(body)![1]), ['PROGRESS_INFORMATION', 'NOW_PLAYING_STORED_MUSIC', 'PROGRESS_INFORMATION']);
+  assert.match(heard[1]!, /<url>http:\/\/x\/y\.png\?a=1&amp;b=2<\/url><size>large<\/size><mediatype>image\/png</);
+  assert.doesNotMatch(heard[1]! + heard[2]!, /uration>/);
+  assert.notEqual(/plid-\d+/.exec(heard[0]!)![0], /plid-\d+/.exec(heard[1]!)![0]);
+  await close();
+});

@@ -34,6 +34,7 @@ const playback = await room.play({ source: 'Radio' });
 await playback.invite('2797.1293039.12345678@products.bang-olufsen.com');
 
 playback.write(pcm, playAt);
+playback.nowPlaying({ title: 'So What', artist: 'Miles Davis', album: 'Kind of Blue', image: 'https://…/cover.jpg', duration: 562 }, 12);
 
 await playback.dismiss('2797.1293039.12345678@products.bang-olufsen.com');
 await playback.stop();
@@ -42,6 +43,7 @@ await playback.stop();
 - `pcm` is in the same format, in pieces of any size. `playAt` is on `process.hrtime.bigint()`; give the audio about two seconds early.
 - A piece that does not follow the one before it (more than 20 ms off) starts anew.
 - `dismiss` asks the product to step out over its web interface (TCP 8080), and only when it still plays from this room.
+- `nowPlaying` tells the products the track and the position in seconds. Call it every second; leave `duration` out for radio.
 - `join` and `leave` tell which products listen. A product can also leave by itself.
 - The room has to be registered, and the clock known: `invite` fails otherwise.
 - A room listens or plays, not both. An invitation from another product ends the playback.

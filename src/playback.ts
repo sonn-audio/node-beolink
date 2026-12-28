@@ -18,6 +18,17 @@ export interface PlaybackOptions {
   source?: string;
 }
 
+/** What plays, as the products show it. */
+export interface Track {
+  title: string;
+  artist?: string;
+  album?: string;
+  /** Address of a picture, which the products and the B&O app fetch themselves. */
+  image?: string;
+  /** In seconds. Leave it out for what has no end, such as radio. */
+  duration?: number;
+}
+
 interface PlaybackEvents {
   /** A product gets our audio from now on. */
   join: [jid: string];
@@ -65,6 +76,10 @@ export class Playback extends EventEmitter<PlaybackEvents> {
   private frames = 0;
   private position = 0;
   private stopping: Promise<void> | null = null;
+  private track: Track | null = null;
+  /** Every track is another item of the queue. */
+  private item = 0;
+  private seconds: number | null = null;
 
   /** @internal Made by `Room.play`. */
   constructor(
@@ -158,6 +173,25 @@ export class Playback extends EventEmitter<PlaybackEvents> {
     let at = 0;
     for (; at + size <= audio.length; at += size) this.send(audio.subarray(at, at + size));
     this.rest = Buffer.from(audio.subarray(at));
+  }
+
+  /**
+   * Tells what plays and how far it is, in seconds. Call it as often as you like: the products only hear what is
+   * new, and want the position every second.
+   */
+  nowPlaying(track: Track, position: number): void {
+    if (this.stopping) return;
+    const before = this.track;
+    const other = !before || (['title', 'artist', 'album', 'image', 'duration'] as const).some((key) => before[key] !== track[key]);
+    const seconds = Math.max(0, Math.floor(position));
+    if (other) {
+      if (before?.title !== track.title || before.artist !== track.artist) this.item++;
+      this.track = { ...track };
+      this.notify('NOW_PLAYING_STORED_MUSIC', 'playing', this.described());
+    }
+    if (!other && seconds === this.seconds) return;
+    this.seconds = seconds;
+    this.notify('PROGRESS_INFORMATION', 'playing', this.progress());
   }
 
   /** Lets everyone go and ends. */
@@ -268,7 +302,11 @@ export class Playback extends EventEmitter<PlaybackEvents> {
 
   /** Tells the listeners who listens now. */
   private tell(except?: string): void {
-    const body = `<_notification xmlns="beocore.notifications.1"><NOTIFICATION><type>SOURCE_EXPERIENCE_CHANGED</type><kind>source</kind><data><primaryExperience>${this.experience()}</primaryExperience></data></NOTIFICATION></_notification>`;
+    this.notify('SOURCE_EXPERIENCE_CHANGED', 'source', `<primaryExperience>${this.experience()}</primaryExperience>`, except);
+  }
+
+  private notify(type: string, kind: string, data: string, except?: string): void {
+    const body = `<_notification xmlns="beocore.notifications.1"><NOTIFICATION><type>${type}</type><kind>${kind}</kind><data>${data}</data></NOTIFICATION></_notification>`;
     for (const [jid, { connection }] of this.listening) if (jid !== except) connection.notify(body);
   }
 
@@ -276,8 +314,28 @@ export class Playback extends EventEmitter<PlaybackEvents> {
     const { jid } = this.link;
     return (
       `<item><type>SOURCE</type><kind>source</kind><data><primary>music:${escapeXml(jid)}</primary><primaryJid>${escapeXml(jid)}</primaryJid><primaryExperience>${this.experience()}</primaryExperience></data></item>` +
-      `<item><type>PROGRESS_INFORMATION</type><kind>playing</kind><data><state>play</state><position>${Math.floor(this.position / FPS_FORMAT.sampleRate)}</position></data></item>`
+      (this.track ? `<item><type>NOW_PLAYING_STORED_MUSIC</type><kind>playing</kind><data>${this.described()}</data></item>` : '') +
+      `<item><type>PROGRESS_INFORMATION</type><kind>playing</kind><data>${this.progress()}</data></item>`
     );
+  }
+
+  private described(): string {
+    const { title, artist = '', album = '', image, duration } = this.track!;
+    const picture = image ? `<item><url>${escapeXml(image)}</url><size>large</size><mediatype>${/\.png(\?|$)/i.test(image) ? 'image/png' : 'image/jpg'}</mediatype></item>` : '';
+    return (
+      `<name>${escapeXml(title)}</name>${duration ? `<duration>${Math.round(duration)}</duration>` : ''}<trackId>${this.item}</trackId><trackImage>${picture}</trackImage>` +
+      `<artist>${escapeXml(artist)}</artist><artistImage></artistImage><album>${escapeXml(album)}</album><albumImage></albumImage><genre></genre>${this.place()}`
+    );
+  }
+
+  private progress(): string {
+    const at = this.seconds ?? Math.floor(this.position / FPS_FORMAT.sampleRate);
+    const { duration } = this.track ?? {};
+    return `<state>play</state><position>${at}</position>${duration ? `<totalDuration>${Math.round(duration)}</totalDuration>` : ''}<seekSupported>0</seekSupported>${this.track ? this.place() : ''}`;
+  }
+
+  private place(): string {
+    return `<playQueueId>music</playQueueId><playQueueItemId>plid-${this.item}</playQueueItemId>`;
   }
 
   private experience(): string {
