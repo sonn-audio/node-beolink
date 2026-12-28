@@ -51,6 +51,12 @@ interface Current extends Session {
   early: AudioChunk[];
 }
 
+export interface RoomOptions {
+  /** Whether other products can play to this room. The default is true; a room that only plays to others turns them away. */
+  listens?: boolean;
+}
+
+/** @internal */
 export interface RoomLink {
   connect(jid: string, from: string): Promise<Connection>;
   keeper(): string | undefined;
@@ -74,6 +80,7 @@ export class Room extends EventEmitter<RoomEvents> {
     readonly product: Product,
     private readonly link: RoomLink,
     private readonly renderDelayMs: number,
+    private readonly options: RoomOptions = {},
   ) {
     super();
     this.jid = jidOf(product);
@@ -256,6 +263,10 @@ export class Room extends EventEmitter<RoomEvents> {
         connection.reply(id, '<Experiences xmlns="beocore.player.1"><experienceInfo><list></list></experienceInfo></Experiences>');
         return;
       case 'ConnectRequest':
+        if (this.options.listens === false) {
+          connection.refuse(id);
+          return;
+        }
         connection.reply(id, '<ConnectRequest xmlns="beocore.player.1"><connected>1</connected></ConnectRequest>');
         void this.join(connection, textOf(body, 'jid') ?? connection.remote ?? '', textOf(body, 'source') ?? '');
         return;

@@ -46,6 +46,8 @@ await playback.stop();
 - The room has to be registered, and the clock known: `invite` fails otherwise.
 - A room listens or plays, not both. An invitation from another product ends the playback.
 
+`beolink.addRoom(product, { listens: false })` makes a room that only plays to others: it turns invitations away. `beolink.addressOf(jid)` is the address a product has now.
+
 It uses TCP 5222, TCP and UDP 1234, UDP 3319 and 3320, and mDNS (UDP 5353).
 
 `beolink.clock.state` tells which product gives the time and how good the measurements are. The clock only follows. A cable gives better time than Wi-Fi.

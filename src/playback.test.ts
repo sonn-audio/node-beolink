@@ -91,7 +91,7 @@ async function house({ asks = true, clock: known = true } = {}) {
     web.closeAllConnections();
     web.close();
   };
-  return { room, packets, others, statuses, open, links, beats: () => beats, deleted, switchTo: (jid: string) => (playing = jid), close };
+  return { beolink, room, packets, others, statuses, open, links, beats: () => beats, deleted, switchTo: (jid: string) => (playing = jid), close };
 }
 
 /** Counts up, so every frame can be told from the others. */
@@ -195,5 +195,20 @@ test('a product that plays something else by now is not stopped', { timeout: 12_
   switchTo(FIRST);
   await playback.dismiss(FIRST);
   assert.deepEqual([deleted, playback.members], [[], []]);
+  await close();
+});
+
+test('a room that only plays to others turns an invitation away, and plays on', async () => {
+  const { beolink, room, links, switchTo, close } = await house();
+  const sender = beolink.addRoom({ name: 'Hal', serial: '90000002' }, { listens: false });
+  switchTo(sender.jid);
+  assert.equal(beolink.addressOf(FIRST), ADDRESS);
+  assert.equal(beolink.addressOf(room.jid), undefined);
+  const playback = await sender.play();
+  await playback.invite(FIRST);
+  const invitation = `<ConnectRequest xmlns="beocore.player.1"><uniqueSourceId><source>radio</source><jid>${SECOND}</jid></uniqueSourceId></ConnectRequest>`;
+  await assert.rejects(links.get(FIRST)!.request('set', invitation));
+  assert.deepEqual(playback.members, [FIRST]);
+  await playback.stop();
   await close();
 });

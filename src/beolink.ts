@@ -5,7 +5,7 @@ import { Connection } from './connection.js';
 import { MdnsDiscovery, type Discovery } from './discovery.js';
 import { FPS_PORT, parseFps } from './fps.js';
 import type { Product } from './product.js';
-import { Room } from './room.js';
+import { Room, type RoomOptions } from './room.js';
 
 const XMPP_PORT = 5222;
 /** Where the products have their web interface. */
@@ -77,11 +77,17 @@ export class Beolink {
     this.stopping = false;
   }
 
-  addRoom(product: Product): Room {
+  /** Where a product is now, or undefined when it is not on the network. */
+  addressOf(jid: string): string | undefined {
+    return this.discovery.find(jid)?.address;
+  }
+
+  addRoom(product: Product, options: RoomOptions = {}): Room {
     const room = new Room(
       product,
       { connect: (jid, from) => this.connect(jid, from), keeper: () => this.discovery.keeper(), products: () => this.discovery.products(), clock: this.clock, audioPort: this.options.ports?.peerAudio ?? FPS_PORT, webPort: this.options.ports?.peerWeb ?? WEB_PORT },
       this.options.renderDelayMs ?? 0,
+      options,
     );
     if (this.rooms.has(room.jid)) throw new Error(`there is already a room with serial ${product.serial}`);
     this.rooms.set(room.jid, room);
