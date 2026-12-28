@@ -2,7 +2,7 @@ import { EventEmitter } from 'node:events';
 import type { Connection, IncomingRequest } from './connection.js';
 import { FpsSequence, type FpsPacket } from './fps.js';
 import { hostOf, jidOf, type Product } from './product.js';
-import { registrationRequest } from './registration.js';
+import { CONFIGURATION_REQUEST, parseConfiguration, registrationRequest } from './registration.js';
 import { escapeXml, textOf } from './xml.js';
 
 // What the products of this generation state, in line with the `ver` we announce.
@@ -77,13 +77,28 @@ export class Room extends EventEmitter<RoomEvents> {
     return { leader, address, source };
   }
 
-  /** Adds this room to the configuration the products share. Without it every leader refuses us. */
-  register(revision: number): Promise<void> {
-    return this.configure('Insert', revision);
+  /**
+   * Adds this room to the configuration the products share. Without it every leader refuses us.
+   * Writes only when the entry is not there yet or no longer right.
+   */
+  async register(): Promise<void> {
+    await this.withKeeper(async (connection) => {
+      const { revision, products } = parseConfiguration(await connection.request('set', CONFIGURATION_REQUEST));
+      const entry = products.get(this.jid);
+      if (entry?.name === this.product.name && entry.renderDelayMs === this.renderDelayMs) return;
+      // Without a single revision this was not the configuration, and writing would be a guess.
+      if (!revision) throw new Error('the shared configuration could not be read');
+      if (entry) await this.configure(connection, 'Erase', entry.revision);
+      await this.configure(connection, 'Insert', revision + 1);
+    });
   }
 
-  unregister(revision: number): Promise<void> {
-    return this.configure('Erase', revision);
+  /** Takes this room out of the shared configuration. */
+  async unregister(): Promise<void> {
+    await this.withKeeper(async (connection) => {
+      const entry = parseConfiguration(await connection.request('set', CONFIGURATION_REQUEST)).products.get(this.jid);
+      if (entry) await this.configure(connection, 'Erase', entry.revision);
+    });
   }
 
   /** Steps out of the session. */
@@ -127,17 +142,21 @@ export class Room extends EventEmitter<RoomEvents> {
     else if (current.early.length < 200) current.early.push(chunk);
   }
 
-  private async configure(action: 'Insert' | 'Erase', revision: number): Promise<void> {
+  private async withKeeper(work: (connection: Connection) => Promise<void>): Promise<void> {
     const keeper = this.link.keeper();
     if (!keeper) throw new Error('no product on the network keeps the shared configuration');
-    const request = registrationRequest(action, { product: this.product, revision, renderDelayMs: this.renderDelayMs });
     const connection = await this.link.connect(keeper, this.jid);
     try {
-      const answer = await connection.request('set', request);
-      if (textOf(answer, 'accepted') !== '1') throw new Error(`${keeper} did not accept our entry`);
+      await work(connection);
     } finally {
       connection.end();
     }
+  }
+
+  private async configure(connection: Connection, action: 'Insert' | 'Erase', revision: number): Promise<void> {
+    const request = registrationRequest(action, { product: this.product, revision, renderDelayMs: this.renderDelayMs });
+    const answer = await connection.request('set', request);
+    if (textOf(answer, 'accepted') !== '1') throw new Error(`${connection.remote} did not accept our entry`);
   }
 
   private answer(connection: Connection, request: IncomingRequest): void {

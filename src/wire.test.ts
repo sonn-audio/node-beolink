@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { A, decode, encode, PTR, SRV, TXT, type DnsRecord } from './dns.js';
 import { FpsSequence, parseFps } from './fps.js';
 import { jidOf } from './product.js';
-import { registrationRequest } from './registration.js';
+import { parseConfiguration, registrationRequest } from './registration.js';
 import { attribute, StanzaReader, textOf } from './xml.js';
 
 const instance = ['1790.1179011.12345678@products.bang-olufsen.com', '_beocore', '_tcp', 'local'];
@@ -69,4 +69,16 @@ test('audio packets are read and other packets are left alone', () => {
 test('missing packets are counted past the turn of the counter, late ones dropped', () => {
   const order = new FpsSequence();
   assert.deepEqual([65533, 65534, 1, 1, 0, 2].map((n) => order.next(n)), [0, 0, 2, null, null, 0]);
+});
+
+test('the shared configuration is read, with the revision of what is gone and of the list itself', () => {
+  const product = { name: 'Eet & leef', serial: '12345678' };
+  const entry = registrationRequest('Insert', { product, revision: 7, renderDelayMs: 40 });
+  const devices = /<config>(.*)<\/item><\/config>/s.exec(entry)![1]!;
+  const list = '<item name="_revision"><data>8</data></item></item></config>';
+  const deleted = '<deleted><item name="Devices#1"><item name="x"><data>9</data></item></item></deleted>';
+  const read = (after: string) => parseConfiguration(`<Subscribe><config>${devices}${list}${after}<version>1</version></Subscribe>`);
+  assert.deepEqual([...read('').products], [[jidOf(product), { name: 'Eet & leef', renderDelayMs: 40, revision: 7 }]]);
+  assert.deepEqual([read('').revision, read(deleted).revision, read(deleted).products.size], [8, 9, 1]);
+  assert.deepEqual(parseConfiguration('<Subscribe><config></config></Subscribe>'), { revision: 0, products: new Map() });
 });

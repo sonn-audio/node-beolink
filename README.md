@@ -13,7 +13,7 @@ const beolink = new Beolink({ address: '192.168.1.10' });
 await beolink.start();
 
 const room = beolink.addRoom({ name: 'Kitchen', serial: '90000001' });
-await room.register(revision);
+await room.register();
 
 room.on('session', ({ leader, source }) => {});
 room.on('audio', ({ pcm, playAt, missing }) => {});
@@ -33,11 +33,11 @@ It uses TCP 5222, TCP and UDP 1234, UDP 3319 and 3320, and mDNS (UDP 5353).
 
 ## Registering
 
-The products share one configuration, and one of them keeps it (`_beoconfig._tcp`). A leader only plays to a listener it finds there; to others it answers `Device not found in config`. `room.register(revision)` adds the room, `room.unregister(revision)` takes it out. Both only touch the entry of the room itself.
+The products share one configuration, and one of them keeps it (`_beoconfig._tcp`). A leader only plays to a listener it finds there; to others it answers `Device not found in config`. `room.register()` adds the room, `room.unregister()` takes it out. Both only touch the entry of the room itself.
 
 **This writes to the configuration of real products.** Unregister a room you no longer use.
 
-Every value in the configuration has a revision number, which counts up for the whole house. How to ask the products for the current number is not known yet, so you have to give it.
+Every value in the configuration has a revision number, which counts up for the whole house. `register` reads the configuration first and takes the next one. It writes nothing when the room is already there as it should be.
 
 ## How far it is
 

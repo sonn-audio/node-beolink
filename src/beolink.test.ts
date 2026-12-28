@@ -16,14 +16,30 @@ const KEEPER = '7031.1860665.22222222@products.bang-olufsen.com';
 
 /** The products of a house, as far as a room meets them: one that plays and one that keeps the configuration. */
 async function house() {
-  const known = new Set<string>();
+  const known = new Map<string, string>();
+  const gone = new Map<string, number>();
+  const writes: string[] = [];
   const keeper = createServer((socket) => {
     const connection = new Connection(socket);
     connection.on('open', () => connection.start());
     connection.on('request', ({ id, element, body }) => {
+      if (element === '_notification-subscribe') {
+        const entries = [...known.values()].join('');
+        const deleted = [...gone].map(([jid, revision]) => `<item name="${jid.replaceAll('.', '%2E')}"><data>${revision}</data></item>`).join('');
+        connection.reply(
+          id,
+          `<_notification-subscribe xmlns="beocore.configuration.1"><Subscribe><config><item name="Devices#1">${entries}</item><item name="System#1"><item name="Locale#1"><data>nl</data><item name="_revision"><data>41</data></item></item></item></config><deleted><item name="Devices#1">${deleted}</item></deleted><version>1</version></Subscribe></_notification-subscribe>`,
+        );
+        return;
+      }
       const jid = /name="([^"]*@[^"]*)"/.exec(body)![1]!.replaceAll('%2E', '.');
-      if (element === 'Insert') known.add(jid);
-      else known.delete(jid);
+      const revision = Number(/_revision"><data>(\d+)/.exec(body)![1]);
+      writes.push(`${element} ${jid.split('.')[2]!.split('@')[0]} ${revision}`);
+      if (element === 'Insert') known.set(jid, /<item name="Devices#1">(.*)<\/item><\/config>/s.exec(body)![1]!);
+      else {
+        known.delete(jid);
+        gone.set(jid, revision);
+      }
       connection.reply(id, `<${element} xmlns="beocore.configuration.1"><accepted>1</accepted></${element}>`);
     });
   }).listen(0, ADDRESS);
@@ -76,7 +92,7 @@ async function house() {
     const invite = () => connection.request('set', `<ConnectRequest xmlns="beocore.player.1"><uniqueSourceId><source>beoradio</source><jid>${LEADER}</jid></uniqueSourceId></ConnectRequest>`);
     return { connection, invite, send, asked, close: () => { audio.close(); connection.end(); } };
   };
-  return { beolink, play, known, close: async () => { await beolink.stop(); keeper.close(); } };
+  return { beolink, play, writes, close: async () => { await beolink.stop(); keeper.close(); } };
 }
 
 test('a room is refused until it is registered, then gets the audio, and is refused again after', async () => {
@@ -92,7 +108,7 @@ test('a room is refused until it is registered, then gets the audio, and is refu
   assert.match(refusal.message, /not found in config/);
   assert.equal(room.session, null);
 
-  await room.register(1);
+  await room.register();
   leader.invite();
   const [session] = await once(room, 'session');
   assert.deepEqual(session, { leader: LEADER, address: ADDRESS, source: 'beoradio' });
@@ -108,7 +124,7 @@ test('a room is refused until it is registered, then gets the audio, and is refu
   await leader.connection.request('set', `<Disconnect xmlns="beocore.player.1"><connectionId>${room.jid}</connectionId></Disconnect>`);
   await ended;
 
-  await room.unregister(1);
+  await room.unregister();
   leader.invite();
   await once(room, 'refused');
   leader.close();
@@ -120,7 +136,7 @@ test('two rooms on one address share what the leader sends, and one can go on wi
   const rooms = ['90000001', '90000002'].map((serial) => beolink.addRoom({ name: serial, serial }));
   const leaders = [];
   for (const room of rooms) {
-    await room.register(1);
+    await room.register();
     const leader = await play(room.jid, 100);
     leaders.push(leader);
     const started = once(room, 'session');
@@ -147,7 +163,7 @@ test('two rooms on one address share what the leader sends, and one can go on wi
 test('a leader that goes away ends the session', async () => {
   const { beolink, play, close } = await house();
   const room = beolink.addRoom({ name: 'Keuken', serial: '90000003' });
-  await room.register(1);
+  await room.register();
   const leader = await play(room.jid, 1);
   leader.invite();
   await once(room, 'session');
@@ -155,5 +171,23 @@ test('a leader that goes away ends the session', async () => {
   leader.close();
   await ended;
   assert.equal(room.session, null);
+  await close();
+});
+
+test('registering reads the revision, writes once, and follows a new name', async () => {
+  const { beolink, writes, close } = await house();
+  const first = beolink.addRoom({ name: 'Hal & trap', serial: '90000001' });
+  const second = beolink.addRoom({ name: 'Zolder', serial: '90000002' });
+  await first.register();
+  await first.register();
+  await second.register();
+  await second.unregister();
+  await second.unregister();
+  assert.deepEqual(writes.splice(0), ['Insert 90000001 42', 'Insert 90000002 43', 'Erase 90000002 43']);
+
+  await beolink.removeRoom(first);
+  await beolink.addRoom({ name: 'Overloop', serial: '90000001' }).register();
+  // 43 belonged to a room that is gone, and is still taken.
+  assert.deepEqual(writes, ['Erase 90000001 42', 'Insert 90000001 44']);
   await close();
 });

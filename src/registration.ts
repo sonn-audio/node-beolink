@@ -1,5 +1,5 @@
 import { jidOf, macOf, type Product } from './product.js';
-import { escapeXml } from './xml.js';
+import { escapeXml, unescapeXml } from './xml.js';
 
 // The products share one configuration. A leader only plays to a listener it finds there, under
 // Devices/<jid>. A product adds itself by sending its entry to the product that announces
@@ -41,3 +41,56 @@ export function registrationRequest(action: 'Insert' | 'Erase', { product, revis
   );
   return `<${action} xmlns="beocore.configuration.1"><config>${entry}</config><version>1</version></${action}>`;
 }
+
+/** Asks for everything that changed after revision 0, which is all there is. */
+export const CONFIGURATION_REQUEST =
+  '<_notification-subscribe xmlns="beocore.configuration.1"><Subscribe><revision>0</revision><version>1</version></Subscribe><_notification-filter></_notification-filter></_notification-subscribe>';
+
+export interface RegisteredProduct {
+  name: string;
+  renderDelayMs: number;
+  revision: number;
+}
+
+export interface Configuration {
+  /** The highest revision in use, also by products that were taken out. */
+  revision: number;
+  products: Map<string, RegisteredProduct>;
+}
+
+/** Reads the answer to `CONFIGURATION_REQUEST`. */
+export function parseConfiguration(xml: string): Configuration {
+  const configuration: Configuration = { revision: 0, products: new Map() };
+  const path: string[] = [];
+  let deleted = false;
+  let data: string | null = null;
+  const use = (revision: number) => {
+    if (Number.isSafeInteger(revision)) configuration.revision = Math.max(configuration.revision, revision);
+  };
+  const store = (value: string) => {
+    const name = path.at(-1);
+    const jid = path[0] === 'Devices#1' && path.length > 2 ? path[1] : undefined;
+    // What was taken out is kept as a name with the revision it went at.
+    if (deleted && name !== undefined) return use(Number(value));
+    if (name === '_revision') use(Number(value));
+    if (!jid) return;
+    let product = configuration.products.get(jid);
+    if (!product) configuration.products.set(jid, (product = { name: '', renderDelayMs: 0, revision: 0 }));
+    if (name === '_revision') product.revision = Math.max(product.revision, Number(value) || 0);
+    else if (path.length === 3 && name === 'Name#1') product.name = value;
+    else if (path.length === 3 && name === 'RenderDelayMs#1') product.renderDelayMs = Number(value) || 0;
+  };
+  for (const [, tag, name, text] of xml.matchAll(/<(\/?[\w:.-]+)(?:\s+name="([^"]*)")?[^>]*>([^<]*)/g)) {
+    if (tag === 'item') path.push(decodeKey(unescapeXml(name ?? '')));
+    else if (tag === '/item') path.pop();
+    else if (tag === 'data') data = unescapeXml(text ?? '');
+    else if (tag === '/data' && data !== null) {
+      store(data);
+      data = null;
+    } else if (tag === 'deleted') deleted = true;
+    else if (tag === '/deleted') deleted = false;
+  }
+  return configuration;
+}
+
+const decodeKey = (key: string): string => key.replace(/%([0-9A-F]{2})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
