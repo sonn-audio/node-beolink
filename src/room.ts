@@ -1,6 +1,8 @@
 import { EventEmitter } from 'node:events';
+import type { Clock } from './clock.js';
 import type { Connection, IncomingRequest } from './connection.js';
 import { FpsSequence, type FpsPacket } from './fps.js';
+import { Playback, type PlaybackOptions } from './playback.js';
 import { hostOf, jidOf, type Product } from './product.js';
 import { CONFIGURATION_REQUEST, parseConfiguration, registrationRequest } from './registration.js';
 import { escapeXml, textOf } from './xml.js';
@@ -52,7 +54,8 @@ interface Current extends Session {
 export interface RoomLink {
   connect(jid: string, from: string): Promise<Connection>;
   keeper(): string | undefined;
-  toLocal(ptp: bigint): bigint | null;
+  readonly clock: Clock;
+  readonly audioPort: number;
 }
 
 export class Room extends EventEmitter<RoomEvents> {
@@ -60,6 +63,7 @@ export class Room extends EventEmitter<RoomEvents> {
   /** What we answer when a product asks for our volume. */
   volume: Volume = { level: 0, muted: false };
   private current: Current | null = null;
+  private playback: Playback | null = null;
 
   /** @internal Made by `Beolink.addRoom`. */
   constructor(
@@ -101,6 +105,27 @@ export class Room extends EventEmitter<RoomEvents> {
     });
   }
 
+  /** Starts playing from this room to other products. Steps out of the session the room listens to, and ends what it played before. */
+  async play(options: PlaybackOptions = {}): Promise<Playback> {
+    await this.leave();
+    await this.playback?.stop();
+    const { link } = this;
+    const playback = new Playback(
+      { jid: this.jid, name: this.product.name, clock: link.clock, audioPort: link.audioPort, connect: (jid) => link.connect(jid, this.jid) },
+      options,
+    );
+    this.playback = playback;
+    playback.once('end', () => {
+      if (this.playback === playback) this.playback = null;
+    });
+    return playback;
+  }
+
+  /** @internal Ends all this room does with other products. */
+  async close(): Promise<void> {
+    await Promise.all([this.leave(), this.playback?.stop()]);
+  }
+
   /** Steps out of the session. */
   async leave(): Promise<void> {
     const { current } = this;
@@ -118,6 +143,7 @@ export class Room extends EventEmitter<RoomEvents> {
       if (this.current?.connection === connection) this.emit('notification', body);
     });
     connection.on('close', () => {
+      this.playback?.closed(connection);
       if (this.current?.connection === connection) this.finish(this.current);
     });
   }
@@ -145,7 +171,7 @@ export class Room extends EventEmitter<RoomEvents> {
   receive(packet: FpsPacket): void {
     const { current } = this;
     if (!current) return;
-    const playAt = this.link.toLocal(packet.presentationTime);
+    const playAt = this.link.clock.toLocal(packet.presentationTime);
     // A leader can begin with a packet left over from what it played before, with a moment long gone.
     if (!current.sequence.started && playAt !== null && playAt < process.hrtime.bigint()) return;
     const missing = current.sequence.next(packet.sequence);
@@ -173,6 +199,7 @@ export class Room extends EventEmitter<RoomEvents> {
   }
 
   private answer(connection: Connection, request: IncomingRequest): void {
+    if (this.playback?.answer(connection, request)) return;
     const { id, element, body } = request;
     switch (element) {
       case 'query':
@@ -218,7 +245,7 @@ export class Room extends EventEmitter<RoomEvents> {
   private async join(invited: Connection, leader: string, source: string): Promise<void> {
     let mine: Current | null = null;
     try {
-      await this.leave();
+      await this.close();
       const connection = leader === invited.remote ? invited : await this.link.connect(leader, this.jid);
       mine = { leader, source, connection, address: connection.address, id: null, sequence: new FpsSequence(), early: [] };
       this.current = mine;

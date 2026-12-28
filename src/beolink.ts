@@ -16,7 +16,7 @@ export interface BeolinkOptions {
   /** How long a room needs to make sound out of audio, as told to the other products. */
   renderDelayMs?: number;
   /** For tests: other ports, another clock, or another way to find products. */
-  ports?: { xmpp?: number; audio?: number };
+  ports?: { xmpp?: number; audio?: number; peerAudio?: number };
   discovery?: Discovery;
   clock?: Clock;
 }
@@ -61,7 +61,7 @@ export class Beolink {
 
   async stop(): Promise<void> {
     this.stopping = true;
-    await Promise.all([...this.rooms.values()].map((room) => room.leave()));
+    await Promise.all([...this.rooms.values()].map((room) => room.close()));
     await this.discovery.stop();
     await this.clock.stop();
     for (const socket of this.sockets) socket.destroy();
@@ -76,7 +76,7 @@ export class Beolink {
   addRoom(product: Product): Room {
     const room = new Room(
       product,
-      { connect: (jid, from) => this.connect(jid, from), keeper: () => this.discovery.keeper(), toLocal: (ptp) => this.clock.toLocal(ptp) },
+      { connect: (jid, from) => this.connect(jid, from), keeper: () => this.discovery.keeper(), clock: this.clock, audioPort: this.options.ports?.peerAudio ?? FPS_PORT },
       this.options.renderDelayMs ?? 0,
     );
     if (this.rooms.has(room.jid)) throw new Error(`there is already a room with serial ${product.serial}`);
@@ -96,7 +96,7 @@ export class Beolink {
   async removeRoom(room: Room): Promise<void> {
     if (!this.rooms.delete(room.jid)) return;
     this.discovery.withdraw(room.product);
-    await room.leave();
+    await room.close();
   }
 
   private track(socket: Socket): void {

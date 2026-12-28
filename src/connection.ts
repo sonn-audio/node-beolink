@@ -88,6 +88,12 @@ export class Connection extends EventEmitter<ConnectionEvents> {
     this.iq(id, 'error', '<error type="cancel"><feature-not-implemented xmlns="urn:ietf:params:xml:ns:xmpp-stanzas"/></error>');
   }
 
+  /** Tells the other product something it subscribed to. */
+  notify(content: string): void {
+    if (!this.socket.writable) return;
+    this.socket.write(`<message to="${escapeXml(this.remote ?? '')}" from="${escapeXml(this.local ?? '')}"><body>${content}</body></message>`);
+  }
+
   end(): void {
     if (this.socket.writable) this.socket.end(this.sentOpening ? '</stream:stream>' : '');
     setTimeout(() => this.socket.destroy(), 500).unref();

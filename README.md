@@ -1,6 +1,6 @@
 # node-beolink
 
-BeoLink Multiroom for Node.js. It makes a room a product on the BeoLink network, so Bang & Olufsen products can play to it. You get PCM, with the moment each packet should sound.
+BeoLink Multiroom for Node.js. It makes a room a product on the BeoLink network, so Bang & Olufsen products can play to it, and it can play to them. Audio is PCM, with the moment it should sound.
 
 No dependencies. Not affiliated with Bang & Olufsen.
 
@@ -27,6 +27,24 @@ room.on('end', () => {});
 - `presentationTime` is the same moment on the clock of the products.
 - `missing` is the number of packets lost right before this one.
 
+To play from a room to other products:
+
+```ts
+const playback = await room.play({ source: 'Radio' });
+await playback.invite('2797.1293039.12345678@products.bang-olufsen.com');
+
+playback.write(pcm, playAt);
+
+await playback.dismiss('2797.1293039.12345678@products.bang-olufsen.com');
+await playback.stop();
+```
+
+- `pcm` is in the same format, in pieces of any size. `playAt` is on `process.hrtime.bigint()`; give the audio about two seconds early.
+- A piece that does not follow the one before it (more than 20 ms off) starts anew.
+- `join` and `leave` tell which products listen. A product can also leave by itself.
+- The room has to be registered, and the clock known: `invite` fails otherwise.
+- A room listens or plays, not both. An invitation from another product ends the playback.
+
 It uses TCP 5222, TCP and UDP 1234, UDP 3319 and 3320, and mDNS (UDP 5353).
 
 `beolink.clock.state` tells which product gives the time and how good the measurements are. The clock only follows. A cable gives better time than Wi-Fi.
@@ -45,12 +63,13 @@ Every value in the configuration has a revision number, which counts up for the 
 |---|---|
 | Finding products, being found | works with real products |
 | Registering, session, audio | works with a BeoSound Core as leader and a BeoVision Eclipse as keeper |
+| Playing to other products | a trial with this protocol was heard on a BeoSound Shape; `room.play` itself is only tested against an imitation |
 | Following the PTP clock | works with a real product as master |
 | Several rooms on one address | works; a leader sends one stream to an address, and names only one of the rooms there as listener |
 | Mozart products (Beosound Level, Balance, ...) as leader | not tried; expected to use this same transport for older listeners |
 | Networks without a product that keeps the configuration | not known |
 
-Playing *to* B&O products, and controlling them, is not part of this package.
+Controlling B&O products is not part of this package. Rooms do not show up in the B&O app.
 
 ## Develop
 

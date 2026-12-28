@@ -10,6 +10,9 @@ const MAGIC = 0x1234;
 // (0x1100, 0x2100 and 0x0900 so far, from the same product and with the same kind of audio).
 const AUDIO = 0x0001;
 
+/** How much audio the products put in a packet. */
+export const FPS_FRAMES = 1062;
+
 export interface FpsPacket {
   sequence: number;
   /** When the first frame should sound: nanoseconds on the leader's PTP clock. */
@@ -29,6 +32,28 @@ export function parseFps(data: Buffer): FpsPacket | null {
     position: data.readBigUInt64BE(24),
     pcm: data.subarray(HEADER),
   };
+}
+
+export function writeFps({ sequence, presentationTime, position, pcm }: FpsPacket): Buffer {
+  const data = Buffer.alloc(HEADER + pcm.length);
+  data.writeUInt16BE(MAGIC, 0);
+  data.writeUInt16BE(sequence, 2);
+  data.writeUInt16BE(AUDIO, 4);
+  data.writeUInt16BE(0x1100, 6);
+  data.writeBigUInt64BE(presentationTime, 8);
+  data.fill(0xff, 16, 24);
+  data.writeBigUInt64BE(position, 24);
+  pcm.copy(data, HEADER);
+  return data;
+}
+
+/** What a BeoSound Core sends right after the first audio of a stream. What it says is not known. */
+export function startPacket(sequence: number): Buffer {
+  const data = Buffer.alloc(16);
+  data.writeUInt16BE(MAGIC, 0);
+  data.writeUInt16BE(sequence, 2);
+  data.writeUInt32BE(0x00020200, 4);
+  return data;
 }
 
 /** Puts the packets of one stream in order: counts what is missing, drops what is double or late. */

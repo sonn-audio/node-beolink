@@ -54,7 +54,7 @@ async function house() {
     keeper: () => KEEPER,
   };
   // The products are five seconds ahead of us.
-  const clock: Clock = { start: async () => undefined, stop: async () => undefined, state: null, toLocal: (ptp) => ptp - 5_000_000_000n };
+  const clock: Clock = { start: async () => undefined, stop: async () => undefined, state: null, toLocal: (ptp) => ptp - 5_000_000_000n, toPtp: (local) => local + 5_000_000_000n };
   const beolink = new Beolink({ address: ADDRESS, ports: { xmpp: 0, audio: 0 }, discovery, clock });
   await beolink.start();
 

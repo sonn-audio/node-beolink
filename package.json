@@ -1,7 +1,7 @@
 {
   "name": "@sonn-audio/node-beolink",
   "version": "0.1.0",
-  "description": "BeoLink Multiroom for Node.js: be a listener that Bang & Olufsen products can play to.",
+  "description": "BeoLink Multiroom for Node.js: play to Bang & Olufsen products, and be a room they can play to.",
   "type": "module",
   "exports": {
     ".": {

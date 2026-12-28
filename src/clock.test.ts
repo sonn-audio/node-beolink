@@ -123,3 +123,15 @@ test('the best clock leads, and another takes over when it is gone', () => {
   for (let i = 0; i < 6; i++) house.round(3);
   assert.equal(master(), '192.0.2.3');
 });
+
+test('a moment goes to the clock of the products and back', () => {
+  const house = new House(700n * BigInt(MS), 80, () => MS);
+  assert.equal(house.follower.toPtp(0n), null);
+  house.announce(1);
+  for (let i = 0; i < 20; i++) house.round();
+  for (const ahead of [0, 2_000, 60_000]) {
+    const local = BigInt(Math.round(house.now + ahead * MS));
+    const back = house.follower.toLocal(house.follower.toPtp(local)!)!;
+    assert.ok(back - local < 1_000n && local - back < 1_000n, `${back - local} ns off`);
+  }
+});

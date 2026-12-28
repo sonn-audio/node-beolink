@@ -1,0 +1,180 @@
+import assert from 'node:assert/strict';
+import { createSocket } from 'node:dgram';
+import { once } from 'node:events';
+import { createServer, type AddressInfo, type Socket } from 'node:net';
+import { test } from 'node:test';
+import { Beolink } from './beolink.js';
+import type { Clock } from './clock.js';
+import { Connection } from './connection.js';
+import type { Discovery } from './discovery.js';
+import { parseFps, type FpsPacket } from './fps.js';
+
+const ADDRESS = '127.0.0.1';
+const LISTENERS = ['2797.1293039.11111111@products.bang-olufsen.com', '2797.1293039.22222222@products.bang-olufsen.com'];
+const [FIRST, SECOND] = LISTENERS as [string, string];
+const AHEAD = 5_000_000_000n;
+const settle = () => new Promise((resolve) => setTimeout(resolve, 40));
+
+/** Products that listen, as the BeoSound Shape does: they ask for the audio, and go once they are no longer among the listeners. */
+async function house({ asks = true, clock: known = true } = {}) {
+  const packets: FpsPacket[] = [];
+  const others: Buffer[] = [];
+  const statuses: string[] = [];
+  const open = new Set<Socket>();
+  const links = new Map<string, Connection>();
+  let beats = 0;
+  const audio = createSocket('udp4').bind(0, ADDRESS);
+  await once(audio, 'listening');
+  audio.on('message', (data) => {
+    const packet = parseFps(data);
+    if (packet) packets.push(packet);
+    else others.push(data);
+  });
+  const peerAudio = audio.address().port;
+  const beat = createServer((socket) => {
+    open.add(socket);
+    socket.on('data', (data) => (beats += data.length));
+    socket.on('error', () => undefined);
+    socket.on('close', () => open.delete(socket));
+  }).listen(peerAudio, ADDRESS);
+  await once(beat, 'listening');
+  const xmpp = createServer((socket) => {
+    const connection = new Connection(socket);
+    connection.on('open', () => {
+      links.set(connection.local!, connection);
+      connection.start();
+    });
+    connection.on('request', ({ id, element }) => {
+      connection.reply(id, `<${element} xmlns="beocore.player.1"><connected>1</connected></${element}>`);
+      if (element !== 'ConnectRequest' || !asks) return;
+      void (async () => {
+        await connection.request('set', '<Connect xmlns="beocore.player.1"><sourceId>music</sourceId></Connect>');
+        statuses.push(await connection.request('set', '<_notification-subscribe xmlns="beocore.notifications.1"></_notification-subscribe>'));
+      })();
+    });
+    connection.on('notification', (body) => {
+      if (body.includes(`<item>${connection.local}</item>`)) return;
+      void connection.request('set', `<Disconnect xmlns="beocore.player.1"><connectionId>${connection.local}</connectionId></Disconnect>`);
+    });
+  }).listen(0, ADDRESS);
+  await once(xmpp, 'listening');
+  const port = (xmpp.address() as AddressInfo).port;
+  const discovery: Discovery = {
+    start: async () => undefined,
+    stop: async () => undefined,
+    announce: () => undefined,
+    withdraw: () => undefined,
+    find: (jid) => (LISTENERS.includes(jid) ? { address: ADDRESS, port } : undefined),
+    keeper: () => undefined,
+  };
+  const clock: Clock = {
+    start: async () => undefined,
+    stop: async () => undefined,
+    state: null,
+    toLocal: (ptp) => ptp - AHEAD,
+    toPtp: (local) => (known ? local + AHEAD : null),
+  };
+  const beolink = new Beolink({ address: ADDRESS, ports: { xmpp: 0, audio: 0, peerAudio }, discovery, clock });
+  await beolink.start();
+  const room = beolink.addRoom({ name: 'Keuken & hal', serial: '90000001' });
+  const close = async () => {
+    await beolink.stop();
+    audio.close();
+    beat.close();
+    xmpp.close();
+  };
+  return { room, packets, others, statuses, open, links, beats: () => beats, close };
+}
+
+/** Counts up, so every frame can be told from the others. */
+const pcm = (from: number, frames: number) => {
+  const data = Buffer.alloc(frames * 4);
+  for (let i = 0; i < frames; i++) data.writeUInt32LE(from + i, i * 4);
+  return data;
+};
+
+test('a product that is invited gets the audio, on time and whole, until it is let go', async () => {
+  const { room, packets, others, statuses, open, beats, close } = await house();
+  const playback = await room.play({ source: 'Radio <1>' });
+  const events: string[] = [];
+  playback.on('join', (jid) => events.push(`join ${jid}`));
+  playback.on('leave', (jid) => events.push(`leave ${jid}`));
+  await playback.invite(FIRST);
+  assert.deepEqual(playback.members, [FIRST]);
+
+  const start = process.hrtime.bigint() + 2_000_000_000n;
+  const at = (frame: number) => start + BigInt(Math.round((frame / 44_100) * 1e9));
+  // Pieces that do not fit the packets, with a moment that is a little off each time.
+  for (let frame = 0; frame < 5000; frame += 500) playback.write(pcm(frame, 500), at(frame) + 300_000n * BigInt(frame % 3));
+  await settle();
+  assert.deepEqual(packets.map((p) => p.sequence), [0, 2, 3, 4]);
+  assert.equal(others.length, 1);
+  assert.deepEqual(Buffer.concat(packets.map((p) => p.pcm)), pcm(0, 4 * 1062));
+  packets.forEach((p, i) => {
+    assert.equal(p.presentationTime, at(i * 1062) + AHEAD);
+    assert.equal(p.position, at(i * 1062) - start);
+  });
+  assert.equal(open.size, 1);
+  assert.ok(beats() > 0);
+  assert.match(statuses[0]!, /<friendlyName>Radio &lt;1&gt;<\/friendlyName>/);
+  assert.ok(statuses[0]!.includes(`<item>${FIRST}</item>`));
+
+  await playback.dismiss(FIRST);
+  assert.deepEqual([playback.members, events], [[], [`join ${FIRST}`, `leave ${FIRST}`]]);
+  playback.write(pcm(5000, 1062), at(5000));
+  await settle();
+  assert.deepEqual([packets.length, open.size], [4, 0]);
+  await playback.stop();
+  await close();
+});
+
+test('audio that moves in time starts anew', async () => {
+  const { room, packets, close } = await house();
+  const playback = await room.play();
+  await playback.invite(FIRST);
+  const start = process.hrtime.bigint();
+  playback.write(pcm(0, 1500), start);
+  playback.write(pcm(9000, 1062), start + 4_000_000_000n);
+  await settle();
+  assert.deepEqual(packets.map((p) => p.presentationTime - start - AHEAD), [0n, 4_000_000_000n]);
+  assert.equal(packets[1]!.pcm.readUInt32LE(0), 9000);
+  await close();
+});
+
+test('products on one address share a stream, which lasts until the last one goes', async () => {
+  const { room, packets, open, links, close } = await house();
+  const playback = await room.play();
+  await playback.invite(FIRST);
+  await playback.invite(SECOND);
+  playback.write(pcm(0, 1062), process.hrtime.bigint());
+  await settle();
+  assert.deepEqual([packets.length, open.size], [1, 1]);
+
+  const left = once(playback, 'leave');
+  await links.get(FIRST)!.request('set', '<Disconnect xmlns="beocore.player.1"></Disconnect>');
+  assert.deepEqual(await left, [FIRST]);
+  await settle();
+  assert.deepEqual([playback.members, open.size], [[SECOND], 1]);
+
+  // One that disappears without a word is gone too.
+  const lost = once(playback, 'leave');
+  links.get(SECOND)!.end();
+  assert.deepEqual(await lost, [SECOND]);
+  await settle();
+  assert.equal(open.size, 0);
+  await close();
+});
+
+test('an invitation fails when the clock is not known, or when the playback ends first', async () => {
+  const blind = await house({ clock: false });
+  await assert.rejects((await blind.room.play()).invite(FIRST), /clock/);
+  await blind.close();
+
+  const deaf = await house({ asks: false });
+  const playback = await deaf.room.play();
+  const invited = assert.rejects(playback.invite(FIRST), /stopped/);
+  await settle();
+  await playback.stop();
+  await invited;
+  await deaf.close();
+});

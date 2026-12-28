@@ -46,6 +46,8 @@ export interface Clock {
   readonly state: ClockState | null;
   /** The same moment on our clock, or null while the clock is not known yet. */
   toLocal(ptp: bigint): bigint | null;
+  /** The other way around. */
+  toPtp(local: bigint): bigint | null;
 }
 
 interface Round {
@@ -131,6 +133,13 @@ export class Follower {
     if (!line) return null;
     const near = ptp - line.offset;
     return near - BigInt(Math.round((Number(near - line.at) / SECOND) * line.perSecond));
+  }
+
+  toPtp(local: bigint): bigint | null {
+    const { line } = this;
+    if (!line) return null;
+    const slope = line.perSecond / SECOND;
+    return local + line.offset + BigInt(Math.round((Number(local - line.at) * slope) / (1 - slope)));
   }
 
   receive(data: Buffer, address: string, now: bigint): void {
@@ -242,6 +251,10 @@ export class PtpClock implements Clock {
 
   toLocal(ptp: bigint): bigint | null {
     return this.follower.toLocal(ptp);
+  }
+
+  toPtp(local: bigint): bigint | null {
+    return this.follower.toPtp(local);
   }
 
   async start(): Promise<void> {
