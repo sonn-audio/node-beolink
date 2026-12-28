@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createSocket } from 'node:dgram';
 import { once } from 'node:events';
+import { createServer as createWeb } from 'node:http';
 import { createServer, type AddressInfo, type Socket } from 'node:net';
 import { test } from 'node:test';
 import { Beolink } from './beolink.js';
@@ -15,13 +16,14 @@ const [FIRST, SECOND] = LISTENERS as [string, string];
 const AHEAD = 5_000_000_000n;
 const settle = () => new Promise((resolve) => setTimeout(resolve, 40));
 
-/** Products that listen, as the BeoSound Shape does: they ask for the audio, and go once they are no longer among the listeners. */
+/** Products that listen, as the BeoSound Shape does: they ask for the audio, and go when they are told to over their web interface. */
 async function house({ asks = true, clock: known = true } = {}) {
   const packets: FpsPacket[] = [];
   const others: Buffer[] = [];
   const statuses: string[] = [];
   const open = new Set<Socket>();
   const links = new Map<string, Connection>();
+  const deleted: string[] = [];
   let beats = 0;
   const audio = createSocket('udp4').bind(0, ADDRESS);
   await once(audio, 'listening');
@@ -52,12 +54,15 @@ async function house({ asks = true, clock: known = true } = {}) {
         statuses.push(await connection.request('set', '<_notification-subscribe xmlns="beocore.notifications.1"></_notification-subscribe>'));
       })();
     });
-    connection.on('notification', (body) => {
-      if (body.includes(`<item>${connection.local}</item>`)) return;
-      void connection.request('set', `<Disconnect xmlns="beocore.player.1"><connectionId>${connection.local}</connectionId></Disconnect>`);
-    });
   }).listen(0, ADDRESS);
-  await once(xmpp, 'listening');
+  let playing = '1790.1179011.90000001@products.bang-olufsen.com';
+  const web = createWeb((request, response) => {
+    response.end(JSON.stringify({ activeSources: { primaryJid: playing } }));
+    if (request.method !== 'DELETE') return;
+    deleted.push(request.url!);
+    for (const connection of links.values()) void connection.request('set', `<Disconnect xmlns="beocore.player.1"><connectionId>${connection.local}</connectionId></Disconnect>`);
+  }).listen(0, ADDRESS);
+  await Promise.all([once(web, 'listening'), once(xmpp, 'listening')]);
   const port = (xmpp.address() as AddressInfo).port;
   const discovery: Discovery = {
     start: async () => undefined,
@@ -74,7 +79,7 @@ async function house({ asks = true, clock: known = true } = {}) {
     toLocal: (ptp) => ptp - AHEAD,
     toPtp: (local) => (known ? local + AHEAD : null),
   };
-  const beolink = new Beolink({ address: ADDRESS, ports: { xmpp: 0, audio: 0, peerAudio }, discovery, clock });
+  const beolink = new Beolink({ address: ADDRESS, ports: { xmpp: 0, audio: 0, peerAudio, peerWeb: (web.address() as AddressInfo).port }, discovery, clock });
   await beolink.start();
   const room = beolink.addRoom({ name: 'Keuken & hal', serial: '90000001' });
   const close = async () => {
@@ -82,8 +87,10 @@ async function house({ asks = true, clock: known = true } = {}) {
     audio.close();
     beat.close();
     xmpp.close();
+    web.closeAllConnections();
+    web.close();
   };
-  return { room, packets, others, statuses, open, links, beats: () => beats, close };
+  return { room, packets, others, statuses, open, links, beats: () => beats, deleted, switchTo: (jid: string) => (playing = jid), close };
 }
 
 /** Counts up, so every frame can be told from the others. */
@@ -94,7 +101,7 @@ const pcm = (from: number, frames: number) => {
 };
 
 test('a product that is invited gets the audio, on time and whole, until it is let go', async () => {
-  const { room, packets, others, statuses, open, beats, close } = await house();
+  const { room, packets, others, statuses, open, beats, deleted, close } = await house();
   const playback = await room.play({ source: 'Radio <1>' });
   const events: string[] = [];
   playback.on('join', (jid) => events.push(`join ${jid}`));
@@ -121,6 +128,7 @@ test('a product that is invited gets the audio, on time and whole, until it is l
 
   await playback.dismiss(FIRST);
   assert.deepEqual([playback.members, events], [[], [`join ${FIRST}`, `leave ${FIRST}`]]);
+  assert.deepEqual(deleted, ['/BeoZone/Zone/ActiveSources/primaryExperience']);
   playback.write(pcm(5000, 1062), at(5000));
   await settle();
   assert.deepEqual([packets.length, open.size], [4, 0]);
@@ -177,4 +185,14 @@ test('an invitation fails when the clock is not known, or when the playback ends
   await playback.stop();
   await invited;
   await deaf.close();
+});
+
+test('a product that plays something else by now is not stopped', { timeout: 12_000 }, async () => {
+  const { room, deleted, switchTo, close } = await house();
+  const playback = await room.play();
+  await playback.invite(FIRST);
+  switchTo(FIRST);
+  await playback.dismiss(FIRST);
+  assert.deepEqual([deleted, playback.members], [[], []]);
+  await close();
 });

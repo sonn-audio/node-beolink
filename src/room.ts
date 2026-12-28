@@ -56,6 +56,7 @@ export interface RoomLink {
   keeper(): string | undefined;
   readonly clock: Clock;
   readonly audioPort: number;
+  readonly webPort: number;
 }
 
 export class Room extends EventEmitter<RoomEvents> {
@@ -111,7 +112,7 @@ export class Room extends EventEmitter<RoomEvents> {
     await this.playback?.stop();
     const { link } = this;
     const playback = new Playback(
-      { jid: this.jid, name: this.product.name, clock: link.clock, audioPort: link.audioPort, connect: (jid) => link.connect(jid, this.jid) },
+      { jid: this.jid, name: this.product.name, clock: link.clock, audioPort: link.audioPort, webPort: link.webPort, connect: (jid) => link.connect(jid, this.jid) },
       options,
     );
     this.playback = playback;

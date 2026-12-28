@@ -8,6 +8,8 @@ import type { Product } from './product.js';
 import { Room } from './room.js';
 
 const XMPP_PORT = 5222;
+/** Where the products have their web interface. */
+const WEB_PORT = 8080;
 const CONNECT_TIMEOUT = 5000;
 
 export interface BeolinkOptions {
@@ -16,7 +18,7 @@ export interface BeolinkOptions {
   /** How long a room needs to make sound out of audio, as told to the other products. */
   renderDelayMs?: number;
   /** For tests: other ports, another clock, or another way to find products. */
-  ports?: { xmpp?: number; audio?: number; peerAudio?: number };
+  ports?: { xmpp?: number; audio?: number; peerAudio?: number; peerWeb?: number };
   discovery?: Discovery;
   clock?: Clock;
 }
@@ -76,7 +78,7 @@ export class Beolink {
   addRoom(product: Product): Room {
     const room = new Room(
       product,
-      { connect: (jid, from) => this.connect(jid, from), keeper: () => this.discovery.keeper(), clock: this.clock, audioPort: this.options.ports?.peerAudio ?? FPS_PORT },
+      { connect: (jid, from) => this.connect(jid, from), keeper: () => this.discovery.keeper(), clock: this.clock, audioPort: this.options.ports?.peerAudio ?? FPS_PORT, webPort: this.options.ports?.peerWeb ?? WEB_PORT },
       this.options.renderDelayMs ?? 0,
     );
     if (this.rooms.has(room.jid)) throw new Error(`there is already a room with serial ${product.serial}`);

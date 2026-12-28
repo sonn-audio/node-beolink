@@ -10,7 +10,7 @@ const FRAME = FPS_FORMAT.channels * (FPS_FORMAT.bitDepth / 8);
 /** How far the audio may be from where the packets before it left off. Further is a new start. */
 const JUMP = 20_000_000n;
 const ANSWER_TIMEOUT = 8000;
-/** A listener takes three seconds to go once the leader has let it go. */
+/** A listener closes its side three seconds after it stepped out. */
 const LEAVE_TIMEOUT = 6000;
 
 export interface PlaybackOptions {
@@ -32,6 +32,7 @@ export interface PlaybackLink {
   readonly name: string;
   readonly clock: Clock;
   readonly audioPort: number;
+  readonly webPort: number;
   connect(jid: string): Promise<Connection>;
 }
 
@@ -135,8 +136,8 @@ export class Playback extends EventEmitter<PlaybackEvents> {
       }, LEAVE_TIMEOUT);
       this.on('leave', onLeave);
     });
-    // The leader does not say goodbye: a listener goes when it is no longer among the listeners.
     this.tell();
+    await this.stepOut(listener.connection.address);
     await gone;
   }
 
@@ -246,6 +247,23 @@ export class Playback extends EventEmitter<PlaybackEvents> {
     if (listener.stream) this.release(listener.stream);
     this.emit('leave', jid);
     this.tell();
+  }
+
+  /**
+   * Has a product leave the session, over its own web interface. That it is no longer among the listeners does
+   * not make it go, and nor does the end of the audio.
+   */
+  private async stepOut(address: string): Promise<void> {
+    const url = `http://${address}:${this.link.webPort}/BeoZone/Zone/ActiveSources`;
+    const signal = AbortSignal.timeout(LEAVE_TIMEOUT);
+    try {
+      const { activeSources } = (await (await fetch(url, { signal })).json()) as { activeSources?: { primaryJid?: string } };
+      // It may play something else by now, which is not ours to stop.
+      if (activeSources?.primaryJid !== this.link.jid) return;
+      await (await fetch(`${url}/primaryExperience`, { method: 'DELETE', signal })).arrayBuffer();
+    } catch {
+      // Out of reach: it is dropped when it stays silent.
+    }
   }
 
   /** Tells the listeners who listens now. */

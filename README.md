@@ -41,6 +41,7 @@ await playback.stop();
 
 - `pcm` is in the same format, in pieces of any size. `playAt` is on `process.hrtime.bigint()`; give the audio about two seconds early.
 - A piece that does not follow the one before it (more than 20 ms off) starts anew.
+- `dismiss` asks the product to step out over its web interface (TCP 8080), and only when it still plays from this room.
 - `join` and `leave` tell which products listen. A product can also leave by itself.
 - The room has to be registered, and the clock known: `invite` fails otherwise.
 - A room listens or plays, not both. An invitation from another product ends the playback.
@@ -63,7 +64,7 @@ Every value in the configuration has a revision number, which counts up for the 
 |---|---|
 | Finding products, being found | works with real products |
 | Registering, session, audio | works with a BeoSound Core as leader and a BeoVision Eclipse as keeper |
-| Playing to other products | a trial with this protocol was heard on a BeoSound Shape; `room.play` itself is only tested against an imitation |
+| Playing to other products | works with a BeoSound Shape; one product at a time so far |
 | Following the PTP clock | works with a real product as master |
 | Several rooms on one address | works; a leader sends one stream to an address, and names only one of the rooms there as listener |
 | Mozart products (Beosound Level, Balance, ...) as leader | not tried; expected to use this same transport for older listeners |
