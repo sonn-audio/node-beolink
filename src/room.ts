@@ -20,6 +20,8 @@ export interface Session {
 export interface AudioChunk extends FpsPacket {
   /** Packets that went missing right before this one. */
   missing: number;
+  /** When the first frame should sound on our own clock, `process.hrtime.bigint()`. Null while the clock is not known. */
+  playAt: bigint | null;
 }
 
 export interface Volume {
@@ -50,6 +52,7 @@ interface Current extends Session {
 export interface RoomLink {
   connect(jid: string, from: string): Promise<Connection>;
   keeper(): string | undefined;
+  toLocal(ptp: bigint): bigint | null;
 }
 
 export class Room extends EventEmitter<RoomEvents> {
@@ -115,7 +118,7 @@ export class Room extends EventEmitter<RoomEvents> {
     const { current } = this;
     const missing = current?.sequence.next(packet.sequence) ?? null;
     if (!current || missing === null) return;
-    const chunk = { ...packet, missing };
+    const chunk = { ...packet, missing, playAt: this.link.toLocal(packet.presentationTime) };
     if (current.id) this.emit('audio', chunk);
     else if (current.early.length < 200) current.early.push(chunk);
   }

@@ -1,5 +1,6 @@
 import { createSocket, type Socket as UdpSocket } from 'node:dgram';
 import { connect, createServer, type Server, type Socket } from 'node:net';
+import { PtpClock, type Clock } from './clock.js';
 import { Connection } from './connection.js';
 import { MdnsDiscovery, type Discovery } from './discovery.js';
 import { FPS_PORT, parseFps } from './fps.js';
@@ -14,13 +15,16 @@ export interface BeolinkOptions {
   address: string;
   /** How long a room needs to make sound out of audio, as told to the other products. */
   renderDelayMs?: number;
-  /** For tests: other ports, or another way to find products. */
+  /** For tests: other ports, another clock, or another way to find products. */
   ports?: { xmpp?: number; audio?: number };
   discovery?: Discovery;
+  clock?: Clock;
 }
 
 /** Our side of BeoLink on one address. Every room added is a product other products can play to. */
 export class Beolink {
+  /** The clock of the products, which the audio is timed on. */
+  readonly clock: Clock;
   private readonly rooms = new Map<string, Room>();
   private readonly discovery: Discovery;
   private readonly sockets = new Set<Socket>();
@@ -32,6 +36,7 @@ export class Beolink {
 
   constructor(private readonly options: BeolinkOptions) {
     this.discovery = options.discovery ?? new MdnsDiscovery(options.address);
+    this.clock = options.clock ?? new PtpClock(options.address);
   }
 
   /** The ports in use, after `start`. */
@@ -46,6 +51,7 @@ export class Beolink {
       const audioPort = await this.listenAudio(this.options.ports?.audio ?? FPS_PORT);
       // A leader keeps this open for as long as it plays and sends a byte every second.
       await this.listen(audioPort, (socket) => socket.resume());
+      await this.clock.start();
       await this.discovery.start();
     } catch (error) {
       await this.stop();
@@ -57,6 +63,7 @@ export class Beolink {
   async stop(): Promise<void> {
     await Promise.all([...this.rooms.values()].map((room) => room.leave()));
     await this.discovery.stop();
+    await this.clock.stop();
     for (const socket of this.sockets) socket.destroy();
     await Promise.all(this.servers.map((server) => new Promise((resolve) => server.close(resolve))));
     this.servers = [];
@@ -69,7 +76,7 @@ export class Beolink {
   addRoom(product: Product): Room {
     const room = new Room(
       product,
-      { connect: (jid, from) => this.connect(jid, from), keeper: () => this.discovery.keeper() },
+      { connect: (jid, from) => this.connect(jid, from), keeper: () => this.discovery.keeper(), toLocal: (ptp) => this.clock.toLocal(ptp) },
       this.options.renderDelayMs ?? 0,
     );
     if (this.rooms.has(room.jid)) throw new Error(`there is already a room with serial ${product.serial}`);

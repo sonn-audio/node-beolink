@@ -4,6 +4,7 @@ import { once } from 'node:events';
 import { connect, createServer, type AddressInfo } from 'node:net';
 import { test } from 'node:test';
 import { Beolink } from './beolink.js';
+import type { Clock } from './clock.js';
 import { Connection } from './connection.js';
 import type { Discovery } from './discovery.js';
 import type { AudioChunk } from './room.js';
@@ -36,7 +37,9 @@ async function house() {
     find: (jid) => (jid === KEEPER ? place : undefined),
     keeper: () => KEEPER,
   };
-  const beolink = new Beolink({ address: ADDRESS, ports: { xmpp: 0, audio: 0 }, discovery });
+  // The products are five seconds ahead of us.
+  const clock: Clock = { start: async () => undefined, stop: async () => undefined, state: null, toLocal: (ptp) => ptp - 5_000_000_000n };
+  const beolink = new Beolink({ address: ADDRESS, ports: { xmpp: 0, audio: 0 }, discovery, clock });
   await beolink.start();
 
   /** Invites a room and plays to it, as the BeoSound Core does. */
@@ -51,6 +54,7 @@ async function house() {
       packet.writeUInt16BE(0x1234, 0);
       packet.writeUInt16BE(sequence++, 2);
       packet.writeUInt32BE(0x00011100, 4);
+      packet.writeBigUInt64BE(7_000_000_000n, 8);
       for (let i = 32; i < packet.length; i += 2) packet.writeInt16LE(level, i);
       audio.send(packet, beolink.ports.audio, ADDRESS);
     };
@@ -94,6 +98,7 @@ test('a room is refused until it is registered, then gets the audio, and is refu
   leader.send();
   while (heard.length < 2) await once(room, 'audio');
   assert.deepEqual(heard.map((c) => [c.sequence, c.missing, c.pcm.length]), [[0, 0, 4248], [1, 0, 4248]]);
+  assert.equal(heard[0]!.playAt, 2_000_000_000n);
   assert.equal(textOf(await leader.connection.request('set', '<GetVolume xmlns="beocore.product.1"/>'), 'volume'), '23');
   assert.equal(textOf(await leader.connection.request('set', '<GetVolumeMuted xmlns="beocore.product.1"/>'), 'muted'), '1');
 

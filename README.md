@@ -16,17 +16,20 @@ const room = beolink.addRoom({ name: 'Kitchen', serial: '90000001' });
 await room.register(revision);
 
 room.on('session', ({ leader, source }) => {});
-room.on('audio', ({ pcm, presentationTime, missing }) => {});
+room.on('audio', ({ pcm, playAt, missing }) => {});
 room.on('end', () => {});
 ```
 
 - `address` is your IPv4 address on the network of the products.
 - `serial` is eight digits, made up and stable. Never use the serial number of a real product.
 - `pcm` is 44.1 kHz, 16 bit, stereo, little endian. It arrives about two seconds early.
-- `presentationTime` is in nanoseconds on the PTP clock of the products.
+- `playAt` is when the first frame should sound, on your own `process.hrtime.bigint()`. It is null while the clock of the products is not known, in the first seconds after `start`.
+- `presentationTime` is the same moment on the clock of the products.
 - `missing` is the number of packets lost right before this one.
 
-It uses TCP 5222, TCP and UDP 1234 and mDNS (UDP 5353).
+It uses TCP 5222, TCP and UDP 1234, UDP 3319 and 3320, and mDNS (UDP 5353).
+
+`beolink.clock.state` tells which product gives the time and how good the measurements are. The clock only follows. A cable gives better time than Wi-Fi.
 
 ## Registering
 
@@ -42,7 +45,7 @@ Every value in the configuration has a revision number, which counts up for the 
 |---|---|
 | Finding products, being found | works with real products |
 | Registering, session, audio | form proven with a BeoSound Core and a BeoVision Eclipse; the package itself only against an imitation |
-| Following the PTP clock | to do |
+| Following the PTP clock | works with a real product as master |
 | Several rooms on one address | works against an imitation; not tried with real products |
 | Mozart products (Beosound Level, Balance, ...) as leader | not tried; expected to use this same transport for older listeners |
 | Networks without a product that keeps the configuration | not known |
