@@ -6,9 +6,9 @@ export const FPS_FORMAT = { sampleRate: 44_100, channels: 2, bitDepth: 16 } as c
 
 const HEADER = 32;
 const MAGIC = 0x1234;
-// The first half of the type tells audio from the rest. The second half differs from one stream to the next
-// (0x1100, 0x2100 and 0x0900 so far, from the same product and with the same kind of audio).
-const AUDIO = 0x0001;
+// Bytes 4 to 7 are not known. The first two were 1 and later 2 from the same product with the same kind of audio, the
+// last two 0x1100, 0x2100 or 0x0900. So nothing is read from them: audio is what is longer than the header.
+const STREAM = 0x0001_1100;
 
 /** How much audio the products put in a packet. */
 export const FPS_FRAMES = 1062;
@@ -25,7 +25,7 @@ export interface FpsPacket {
 
 /** Null for a packet that carries no audio. */
 export function parseFps(data: Buffer): FpsPacket | null {
-  if (data.length <= HEADER || data.readUInt16BE(0) !== MAGIC || data.readUInt16BE(4) !== AUDIO) return null;
+  if (data.length <= HEADER || data.readUInt16BE(0) !== MAGIC) return null;
   return {
     sequence: data.readUInt16BE(2),
     presentationTime: data.readBigUInt64BE(8),
@@ -38,8 +38,7 @@ export function writeFps({ sequence, presentationTime, position, pcm }: FpsPacke
   const data = Buffer.alloc(HEADER + pcm.length);
   data.writeUInt16BE(MAGIC, 0);
   data.writeUInt16BE(sequence, 2);
-  data.writeUInt16BE(AUDIO, 4);
-  data.writeUInt16BE(0x1100, 6);
+  data.writeUInt32BE(STREAM, 4);
   data.writeBigUInt64BE(presentationTime, 8);
   data.fill(0xff, 16, 24);
   data.writeBigUInt64BE(position, 24);

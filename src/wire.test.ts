@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { A, decode, encode, PTR, SRV, TXT, type DnsRecord } from './dns.js';
-import { FpsSequence, parseFps } from './fps.js';
+import { FpsSequence, parseFps, startPacket } from './fps.js';
 import { jidOf } from './product.js';
 import { parseConfiguration, registrationRequest } from './registration.js';
 import { attribute, StanzaReader, textOf } from './xml.js';
@@ -61,11 +61,14 @@ test('audio packets are read and other packets are left alone', () => {
   packet.writeInt16LE(-2, 32);
   const read = parseFps(packet)!;
   assert.deepEqual([read.sequence, read.presentationTime, read.position, read.pcm.length, read.pcm.readInt16LE(0)], [65535, 8_240_000_000_123n, 24_081_633n, 8, -2]);
-  packet.writeUInt32BE(0x00010900, 4);
-  assert.notEqual(parseFps(packet), null);
-  packet.writeUInt32BE(0x00020200, 4);
+  // Seen from one product, all with audio.
+  for (const stream of [0x00010900, 0x00011100, 0x00021100]) {
+    packet.writeUInt32BE(stream, 4);
+    assert.notEqual(parseFps(packet), null);
+  }
+  assert.equal(parseFps(startPacket(1)), null);
+  packet.writeUInt16BE(0x4321, 0);
   assert.equal(parseFps(packet), null);
-  assert.equal(parseFps(Buffer.alloc(16)), null);
 });
 
 test('missing packets are counted past the turn of the counter, late ones dropped', () => {
