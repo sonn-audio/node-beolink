@@ -1,0 +1,72 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { A, decode, encode, PTR, SRV, TXT, type DnsRecord } from './dns.js';
+import { FpsSequence, parseFps } from './fps.js';
+import { jidOf } from './product.js';
+import { registrationRequest } from './registration.js';
+import { attribute, StanzaReader, textOf } from './xml.js';
+
+const instance = ['1790.1179011.12345678@products.bang-olufsen.com', '_beocore', '_tcp', 'local'];
+
+test('a product name with dots stays one label', () => {
+  const records: DnsRecord[] = [
+    { name: ['_beocore', '_tcp', 'local'], type: PTR, ttl: 120, target: instance },
+    { name: instance, type: SRV, ttl: 120, port: 5222, target: ['BLC-12345678', 'local'] },
+    { name: instance, type: TXT, ttl: 120, text: { name: 'Woonkamer', ver: 'a=b=' } },
+    { name: ['BLC-12345678', 'local'], type: A, ttl: 120, address: '192.0.2.7' },
+  ];
+  const message = { id: 0, response: true, questions: [], records };
+  assert.deepEqual(decode(encode(message)), message);
+});
+
+test('compressed names are read, and a name that points at itself is not', () => {
+  const head = Buffer.from('000084000000000100000000', 'hex');
+  const name = Buffer.from('\x08_beocore\x04_tcp\x05local\0', 'latin1');
+  const target = Buffer.from('\x03a.b\xc0\x0c', 'latin1');
+  const record = Buffer.concat([name, Buffer.from('000c000100000078', 'hex'), Buffer.from([0, target.length]), target]);
+  const read = decode(Buffer.concat([head, record]))!.records[0]!;
+  assert.deepEqual(read, { name: ['_beocore', '_tcp', 'local'], type: PTR, ttl: 120, target: ['a.b', '_beocore', '_tcp', 'local'] });
+  assert.equal(decode(Buffer.concat([head, Buffer.from('c00c000c0001', 'hex')])), null);
+});
+
+test('stanzas come out whole, however the text is cut', () => {
+  const text = `<?xml version="1.0"?><stream:stream from="a>b" to='c'>\n<iq id="1" type="get"><query/></iq> <message><body>é &amp; x</body></message></stream:stream>`;
+  for (let size = 1; size < 40; size++) {
+    const reader = new StanzaReader();
+    const got = [];
+    for (let i = 0; i < text.length; i += size) got.push(...reader.push(text.slice(i, i + size)));
+    assert.deepEqual(got.map((s) => s.name), ['stream:stream', 'iq', 'message', '/stream:stream']);
+    assert.equal(attribute(got[0]!.head, 'from'), 'a>b');
+    assert.equal(textOf(got[2]!.body, 'body'), 'é & x');
+  }
+});
+
+test('the entry in the shared configuration is ours alone', () => {
+  const entry = registrationRequest('Insert', { product: { name: 'Eet & leef', serial: '12345678' }, revision: 7, renderDelayMs: 40 });
+  assert.match(entry, /^<Insert xmlns="beocore\.configuration\.1"><config><item name="Devices#1"><item name="1790%2E1179011%2E12345678@products%2Ebang-olufsen%2Ecom">/);
+  assert.equal(entry.match(/products%2Ebang/g)!.length, 1);
+  assert.match(entry, /<item name="Name#1"><data>Eet &amp; leef<\/data><item name="_revision"><data>7<\/data><\/item><\/item>/);
+  assert.match(entry, /<version>1<\/version><\/Insert>$/);
+  assert.equal(entry.split('<item').length, entry.split('</item>').length);
+  assert.throws(() => jidOf({ name: 'x', serial: '123' }));
+});
+
+test('audio packets are read and other packets are left alone', () => {
+  const packet = Buffer.alloc(32 + 8);
+  packet.writeUInt16BE(0x1234, 0);
+  packet.writeUInt16BE(65535, 2);
+  packet.writeUInt32BE(0x00012100, 4);
+  packet.writeBigUInt64BE(8_240_000_000_123n, 8);
+  packet.writeBigUInt64BE(24_081_633n, 24);
+  packet.writeInt16LE(-2, 32);
+  const read = parseFps(packet)!;
+  assert.deepEqual([read.sequence, read.presentationTime, read.position, read.pcm.length, read.pcm.readInt16LE(0)], [65535, 8_240_000_000_123n, 24_081_633n, 8, -2]);
+  packet.writeUInt32BE(0x00020200, 4);
+  assert.equal(parseFps(packet), null);
+  assert.equal(parseFps(Buffer.alloc(16)), null);
+});
+
+test('missing packets are counted past the turn of the counter, late ones dropped', () => {
+  const order = new FpsSequence();
+  assert.deepEqual([65533, 65534, 1, 1, 0, 2].map((n) => order.next(n)), [0, 0, 2, null, null, 0]);
+});

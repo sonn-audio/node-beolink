@@ -1,0 +1,57 @@
+# node-beolink
+
+BeoLink Multiroom for Node.js. It makes a room a product on the BeoLink network, so Bang & Olufsen products can play to it. You get PCM, with the moment each packet should sound.
+
+No dependencies. Not affiliated with Bang & Olufsen.
+
+## Use
+
+```ts
+import { Beolink } from '@sonn-audio/node-beolink';
+
+const beolink = new Beolink({ address: '192.168.1.10' });
+await beolink.start();
+
+const room = beolink.addRoom({ name: 'Kitchen', serial: '90000001' });
+await room.register(revision);
+
+room.on('session', ({ leader, source }) => {});
+room.on('audio', ({ pcm, presentationTime, missing }) => {});
+room.on('end', () => {});
+```
+
+- `address` is your IPv4 address on the network of the products.
+- `serial` is eight digits, made up and stable. Never use the serial number of a real product.
+- `pcm` is 44.1 kHz, 16 bit, stereo, little endian. It arrives about two seconds early.
+- `presentationTime` is in nanoseconds on the PTP clock of the products.
+- `missing` is the number of packets lost right before this one.
+
+It uses TCP 5222, TCP and UDP 1234 and mDNS (UDP 5353).
+
+## Registering
+
+The products share one configuration, and one of them keeps it (`_beoconfig._tcp`). A leader only plays to a listener it finds there; to others it answers `Device not found in config`. `room.register(revision)` adds the room, `room.unregister(revision)` takes it out. Both only touch the entry of the room itself.
+
+**This writes to the configuration of real products.** Unregister a room you no longer use.
+
+Every value in the configuration has a revision number, which counts up for the whole house. How to ask the products for the current number is not known yet, so you have to give it.
+
+## How far it is
+
+| Part | State |
+|---|---|
+| Finding products, being found | works with real products |
+| Registering, session, audio | form proven with a BeoSound Core and a BeoVision Eclipse; the package itself only against an imitation |
+| Following the PTP clock | to do |
+| Several rooms on one address | works against an imitation; not tried with real products |
+| Mozart products (Beosound Level, Balance, ...) as leader | not tried; expected to use this same transport for older listeners |
+| Networks without a product that keeps the configuration | not known |
+
+Playing *to* B&O products, and controlling them, is not part of this package.
+
+## Develop
+
+```sh
+npm install
+npm test
+```

@@ -1,0 +1,207 @@
+import { EventEmitter } from 'node:events';
+import type { Connection, IncomingRequest } from './connection.js';
+import { FpsSequence, type FpsPacket } from './fps.js';
+import { hostOf, jidOf, type Product } from './product.js';
+import { registrationRequest } from './registration.js';
+import { escapeXml, textOf } from './xml.js';
+
+// What the products of this generation state, in line with the `ver` we announce.
+const FEATURES = ['jid\\20escaping', 'beocore.player.1', 'beocore.tunnel.1', 'beocore.product.1', 'beocore.configuration.1', 'beocore.notifications.1'];
+
+export interface Session {
+  /** The product that plays. */
+  leader: string;
+  /** Its address. */
+  address: string;
+  /** What it plays from, such as `beoradio` or `music`. */
+  source: string;
+}
+
+export interface AudioChunk extends FpsPacket {
+  /** Packets that went missing right before this one. */
+  missing: number;
+}
+
+export interface Volume {
+  level: number;
+  muted: boolean;
+}
+
+interface RoomEvents {
+  session: [Session];
+  audio: [AudioChunk];
+  end: [];
+  /** The leader turned us away. */
+  refused: [Error];
+  /** What the leader tells about its source and what plays, as XML. */
+  notification: [string];
+  /** A question we do not know. */
+  unhandled: [IncomingRequest];
+}
+
+interface Current extends Session {
+  connection: Connection;
+  id: string | null;
+  sequence: FpsSequence;
+  /** Audio can come in before the leader has confirmed the session. */
+  early: AudioChunk[];
+}
+
+export interface RoomLink {
+  connect(jid: string, from: string): Promise<Connection>;
+  keeper(): string | undefined;
+}
+
+export class Room extends EventEmitter<RoomEvents> {
+  readonly jid: string;
+  /** What we answer when a product asks for our volume. */
+  volume: Volume = { level: 0, muted: false };
+  private current: Current | null = null;
+
+  /** @internal Made by `Beolink.addRoom`. */
+  constructor(
+    readonly product: Product,
+    private readonly link: RoomLink,
+    private readonly renderDelayMs: number,
+  ) {
+    super();
+    this.jid = jidOf(product);
+  }
+
+  get session(): Session | null {
+    if (!this.current?.id) return null;
+    const { leader, address, source } = this.current;
+    return { leader, address, source };
+  }
+
+  /** Adds this room to the configuration the products share. Without it every leader refuses us. */
+  register(revision: number): Promise<void> {
+    return this.configure('Insert', revision);
+  }
+
+  unregister(revision: number): Promise<void> {
+    return this.configure('Erase', revision);
+  }
+
+  /** Steps out of the session. */
+  async leave(): Promise<void> {
+    const { current } = this;
+    if (!current) return;
+    this.finish(current);
+    if (!current.id) return;
+    await current.connection
+      .request('set', `<Disconnect xmlns="beocore.player.1"><connectionId>${escapeXml(current.id)}</connectionId></Disconnect>`)
+      .catch(() => undefined); // gone is gone
+  }
+
+  /** @internal */
+  attach(connection: Connection): void {
+    connection.on('request', (request) => this.answer(connection, request));
+    connection.on('notification', (body) => {
+      if (this.current?.connection === connection) this.emit('notification', body);
+    });
+    connection.on('close', () => {
+      if (this.current?.connection === connection) this.finish(this.current);
+    });
+  }
+
+  /** @internal The address this room expects audio from. */
+  get audioFrom(): string | null {
+    return this.current?.address ?? null;
+  }
+
+  /** @internal */
+  receive(packet: FpsPacket): void {
+    const { current } = this;
+    const missing = current?.sequence.next(packet.sequence) ?? null;
+    if (!current || missing === null) return;
+    const chunk = { ...packet, missing };
+    if (current.id) this.emit('audio', chunk);
+    else if (current.early.length < 200) current.early.push(chunk);
+  }
+
+  private async configure(action: 'Insert' | 'Erase', revision: number): Promise<void> {
+    const keeper = this.link.keeper();
+    if (!keeper) throw new Error('no product on the network keeps the shared configuration');
+    const request = registrationRequest(action, { product: this.product, revision, renderDelayMs: this.renderDelayMs });
+    const connection = await this.link.connect(keeper, this.jid);
+    try {
+      const answer = await connection.request('set', request);
+      if (textOf(answer, 'accepted') !== '1') throw new Error(`${keeper} did not accept our entry`);
+    } finally {
+      connection.end();
+    }
+  }
+
+  private answer(connection: Connection, request: IncomingRequest): void {
+    const { id, element, body } = request;
+    switch (element) {
+      case 'query':
+        connection.reply(
+          id,
+          `<query xmlns="http://jabber.org/protocol/disco#info"><identity category="client" name="${escapeXml(this.product.name)}" type="product"></identity>${FEATURES.map((f) => `<feature var="${f}"></feature>`).join('')}</query>`,
+        );
+        return;
+      case '_notification-subscribe':
+        connection.reply(id, '<_notification-subscribe xmlns="beocore.notifications.1"><FullStatus><status></status></FullStatus></_notification-subscribe>');
+        return;
+      case '_notification-unsubscribe':
+        connection.reply(id, '<_notification-unsubscribe xmlns="beocore.notifications.1"></_notification-unsubscribe>');
+        return;
+      case 'GetVolume':
+        connection.reply(id, `<GetVolume xmlns="beocore.product.1"><volume>${Math.round(this.volume.level)}</volume></GetVolume>`);
+        return;
+      case 'GetVolumeMuted':
+        connection.reply(id, `<GetVolumeMuted xmlns="beocore.product.1"><muted>${this.volume.muted ? 1 : 0}</muted></GetVolumeMuted>`);
+        return;
+      case 'GetVolumeRange':
+        connection.reply(id, '<GetVolumeRange xmlns="beocore.product.1"><range><minimum>0</minimum><maximum>100</maximum></range></GetVolumeRange>');
+        return;
+      case 'ConnectRequest':
+        connection.reply(id, '<ConnectRequest xmlns="beocore.player.1"><connected>1</connected></ConnectRequest>');
+        void this.join(connection, textOf(body, 'jid') ?? connection.remote ?? '', textOf(body, 'source') ?? '');
+        return;
+      case 'Disconnect':
+        connection.reply(id, '<Disconnect xmlns="beocore.player.1"></Disconnect>');
+        if (this.current?.connection === connection) this.finish(this.current);
+        return;
+      default:
+        connection.refuse(id);
+        this.emit('unhandled', request);
+    }
+  }
+
+  // The invitation can come from any product in the session; the audio is always asked from the leader.
+  private async join(invited: Connection, leader: string, source: string): Promise<void> {
+    let mine: Current | null = null;
+    try {
+      await this.leave();
+      const connection = leader === invited.remote ? invited : await this.link.connect(leader, this.jid);
+      mine = { leader, source, connection, address: connection.address, id: null, sequence: new FpsSequence(), early: [] };
+      this.current = mine;
+      await connection.request(
+        'set',
+        '<_notification-subscribe xmlns="beocore.notifications.1"><_notification-filter><Filter><Filter><includeKindFilter><item>playing</item><item>source</item></includeKindFilter><excludeTypeFilter></excludeTypeFilter></Filter></Filter></_notification-filter></_notification-subscribe>',
+      );
+      const schemes = '<?xml version="1.0" encoding="utf-8"?>\n<CpCapabilities><ProtectionSchemes><Scheme>NONE</Scheme></ProtectionSchemes></CpCapabilities>';
+      const answer = await connection.request(
+        'set',
+        `<Connect xmlns="beocore.player.1"><sourceId>${escapeXml(source)}</sourceId><connectionInfo>FPS://${hostOf(this.product)}</connectionInfo><contentProtectionInfo>${escapeXml(schemes)}</contentProtectionInfo><uniqueSourceId><source>${escapeXml(source)}</source><jid>${escapeXml(leader)}</jid></uniqueSourceId></Connect>`,
+      );
+      if (this.current !== mine) return;
+      mine.id = textOf(answer, 'connectionId') ?? this.jid;
+      this.emit('session', { leader, address: mine.address, source });
+      for (const chunk of mine.early.splice(0)) this.emit('audio', chunk);
+    } catch (error) {
+      if (mine && this.current !== mine) return;
+      this.current = null;
+      this.emit('refused', error as Error);
+    }
+  }
+
+  private finish(session: Current): void {
+    if (this.current !== session) return;
+    this.current = null;
+    if (session.id) this.emit('end');
+  }
+}
