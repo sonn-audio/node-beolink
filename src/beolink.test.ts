@@ -238,3 +238,27 @@ test('a product that called us is asked on its own connection', async () => {
   keeper.end();
   await close();
 });
+
+test('an answer counts on whichever connection with the product it comes in', { timeout: 6000 }, async () => {
+  const { beolink, close } = await house();
+  const room = beolink.addRoom({ name: 'Zolder', serial: '90000006' });
+  const open = async () => {
+    const socket = connect(beolink.ports.xmpp, ADDRESS);
+    await once(socket, 'connect');
+    const connection = new Connection(socket, { local: KEEPER, remote: room.jid });
+    connection.start();
+    await connection.request('set', '<GetVolume xmlns="beocore.product.1"/>');
+    return connection;
+  };
+  const [first, second] = [await open(), await open()];
+  const asked: string[] = [];
+  first.on('request', ({ id, element }) => {
+    asked.push(element);
+    second.reply(id, `<${element}/>`);
+  });
+  await beolink.removeRoom(room);
+  assert.deepEqual(asked, ['Disconnect', '_notification-unsubscribe']);
+  first.end();
+  second.end();
+  await close();
+});

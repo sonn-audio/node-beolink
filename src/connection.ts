@@ -4,6 +4,8 @@ import { StringDecoder } from 'node:string_decoder';
 import { attribute, escapeXml, StanzaReader, textOf, type Stanza } from './xml.js';
 
 const ANSWER_TIMEOUT = 8000;
+/** One count for all connections: an answer can come in on another one than its question went out on. */
+let counter = 0;
 
 export interface IncomingRequest {
   id: string;
@@ -13,10 +15,19 @@ export interface IncomingRequest {
   body: string;
 }
 
+/** @internal */
+export interface Answer {
+  id: string;
+  type: 'result' | 'error';
+  body: string;
+}
+
 interface ConnectionEvents {
   open: [];
   request: [IncomingRequest];
   notification: [string];
+  /** An answer to a question that was not asked here. */
+  stray: [Answer];
   close: [];
 }
 
@@ -32,7 +43,6 @@ export class Connection extends EventEmitter<ConnectionEvents> {
   private readonly decoder = new StringDecoder('utf8');
   private readonly waiting = new Map<string, { resolve: (body: string) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }>();
   private sentOpening = false;
-  private counter = 0;
 
   constructor(
     private readonly socket: Socket,
@@ -68,7 +78,7 @@ export class Connection extends EventEmitter<ConnectionEvents> {
 
   /** Asks the other product something. Resolves with the content of its answer. */
   request(type: 'get' | 'set', content: string): Promise<string> {
-    const id = String(++this.counter);
+    const id = String(++counter);
     return new Promise((resolve, reject) => {
       if (!this.socket.writable) {
         reject(new Error('the connection is closed'));
@@ -107,6 +117,17 @@ export class Connection extends EventEmitter<ConnectionEvents> {
     setTimeout(() => this.socket.destroy(), 500).unref();
   }
 
+  /** @internal Takes an answer to a question asked here. False when it was not. */
+  settle({ id, type, body }: Answer): boolean {
+    const waiting = this.waiting.get(id);
+    if (!waiting) return false;
+    this.waiting.delete(id);
+    clearTimeout(waiting.timer);
+    if (type === 'result') waiting.resolve(body);
+    else waiting.reject(new Error(textOf(body, 'text') ?? 'the other product refused'));
+    return true;
+  }
+
   private iq(id: string, type: string, content: string): void {
     if (!this.socket.writable) return;
     this.socket.write(
@@ -142,12 +163,8 @@ export class Connection extends EventEmitter<ConnectionEvents> {
         const id = attribute(head, 'id') ?? '';
         const type = attribute(head, 'type') ?? '';
         if (type === 'result' || type === 'error') {
-          const waiting = this.waiting.get(id);
-          if (!waiting) return;
-          this.waiting.delete(id);
-          clearTimeout(waiting.timer);
-          if (type === 'result') waiting.resolve(body);
-          else waiting.reject(new Error(textOf(body, 'text') ?? 'the other product refused'));
+          const answer: Answer = { id, type, body };
+          if (!this.settle(answer)) this.emit('stray', answer);
           return;
         }
         const element = /^\s*<([\w:.-]+)/.exec(body)?.[1] ?? '';

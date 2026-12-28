@@ -32,6 +32,7 @@ export class Beolink {
   private readonly sockets = new Set<Socket>();
   /** What the products opened to our rooms. */
   private readonly theirs = new Set<Connection>();
+  private readonly connections = new Set<Connection>();
   private servers: Server[] = [];
   private audio: UdpSocket | null = null;
   private xmppPort = 0;
@@ -162,10 +163,23 @@ export class Beolink {
         socket.destroy();
         return;
       }
+      this.follow(connection);
       this.theirs.add(connection);
       connection.once('close', () => this.theirs.delete(connection));
       room.attach(connection);
       connection.start();
+    });
+  }
+
+  /**
+   * When we and a product open a connection to each other at the same time, both stay. The product then answers
+   * on one of them, whichever we asked on.
+   */
+  private follow(connection: Connection): void {
+    this.connections.add(connection);
+    connection.once('close', () => this.connections.delete(connection));
+    connection.on('stray', (answer) => {
+      for (const other of this.connections) if (other.local === connection.local && other.remote === connection.remote && other.settle(answer)) return;
     });
   }
 
@@ -188,6 +202,7 @@ export class Beolink {
       socket.once('close', () => clearTimeout(timer));
     });
     const connection = new Connection(socket, { local: from, remote: jid });
+    this.follow(connection);
     const room = this.rooms.get(from);
     room?.attach(connection);
     connection.start();
