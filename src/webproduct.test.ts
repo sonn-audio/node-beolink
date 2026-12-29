@@ -17,6 +17,7 @@ test('what a product says is read: source, track, station, time and volume', () 
     state: 'play',
   });
   assert.deepEqual(readNews(said('SOURCE', {}), ORIGIN), { type: 'source', source: { id: '' } });
+  assert.deepEqual(readNews(said('SOURCE_EXPERIENCE_CHANGED', { primaryExperience: { source, listener: ['4.5.6@x', '1.2.3@x'] } }), ORIGIN), { type: 'listeners', listeners: ['4.5.6@x', '1.2.3@x'] });
   assert.deepEqual(
     readNews(said('NOW_PLAYING_STORED_MUSIC', { name: 'So What', artist: 'Miles Davis', album: '', duration: 562, trackImage: [{ url: '/art/1.jpg' }], playQueueItemId: 'plid-1' }), ORIGIN),
     { type: 'track', title: 'So What', artist: 'Miles Davis', image: `${ORIGIN}/art/1.jpg`, duration: 562, item: 'plid-1' },

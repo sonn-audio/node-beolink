@@ -23,7 +23,9 @@ export interface ProductSource {
 }
 
 export type ProductNews =
-  | { type: 'source'; source: ProductSource; state?: PlayState }
+  | { type: 'source'; source: ProductSource; state?: PlayState; listeners?: string[] }
+  /** Who play along, the product itself among them, when that changes. */
+  | { type: 'listeners'; listeners: string[] }
   | { type: 'track'; title?: string; artist?: string; album?: string; image?: string; duration?: number; source?: string; station?: string; item?: string }
   | { type: 'station'; name?: string; text?: string; image?: string; item?: string }
   | { type: 'progress'; state?: PlayState; position?: number; duration?: number; item?: string }
@@ -44,6 +46,8 @@ export function readNews(message: unknown, origin: string): ProductNews | null {
     return value !== null && value >= 0 ? value : undefined;
   };
   const item = text('playQueueItemId');
+  const listener = asRecord(data.primaryExperience)?.listener;
+  const listeners = Array.isArray(listener) ? listener.filter((jid) => typeof jid === 'string') : undefined;
   switch (pickString(notification?.type) ?? pickString(root.type)) {
     case 'SOURCE': {
       const source = asRecord(asRecord(data.primaryExperience)?.source);
@@ -60,8 +64,11 @@ export function readNews(message: unknown, origin: string): ProductNews | null {
         type: 'source',
         source: drop<ProductSource>({ name: name ?? undefined, id: primary ?? pickString(source?.id) ?? '', jid: jid ?? undefined, type: type ?? undefined, category: category ?? undefined, product: pickString(asRecord(source?.product)?.friendlyName) ?? undefined, shareable: shareable || undefined, linkable: source?.linkable === true || undefined }),
         state: playState(text('state')),
+        listeners,
       });
     }
+    case 'SOURCE_EXPERIENCE_CHANGED':
+      return listeners ? { type: 'listeners', listeners } : null;
     case 'NOW_PLAYING_STORED_MUSIC':
       return drop<News<'track'>>({
         type: 'track',
