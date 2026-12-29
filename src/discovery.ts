@@ -16,6 +16,23 @@ export interface Discovery {
   keeper(): string | undefined;
 }
 
+/** Something to be found on the network, under a name of its own. */
+export interface Service {
+  name: string;
+  /** Such as `_beoremote._tcp`. */
+  type: string;
+  host: string;
+  port: number;
+  text?: Record<string, string>;
+}
+
+/** Makes services known. */
+export interface Publisher {
+  start(): Promise<void>;
+  publish(service: Service): void;
+  unpublish(service: Service): void;
+}
+
 const GROUP = '224.0.0.251';
 const PORT = 5353;
 const TTL = 120;
@@ -26,7 +43,7 @@ const ASK_AFTER = [0, 1000, 3000, 10_000];
 const ASK_EVERY = 60_000;
 
 /** mDNS on one network interface, given by our address on it. */
-export class MdnsDiscovery implements Discovery {
+export class MdnsDiscovery implements Discovery, Publisher {
   private socket: Socket | null = null;
   private readonly own = new Map<string, DnsRecord[]>();
   private readonly seen = new Map<string, { record: DnsRecord; until: number }>();
@@ -91,6 +108,28 @@ export class MdnsDiscovery implements Discovery {
     const records = this.own.get(jid);
     if (!records) return;
     this.own.delete(jid);
+    this.send([], farewell(records));
+  }
+
+  publish({ name, type, host, port, text = {} }: Service): void {
+    const service = [...type.split('.'), 'local'];
+    const instance = [name, ...service];
+    const target = host.split('.');
+    this.unpublish({ name, type });
+    const records: DnsRecord[] = [
+      { name: service, type: PTR, ttl: TTL, target: instance },
+      { name: instance, type: SRV, ttl: TTL, port, target },
+      { name: instance, type: TXT, ttl: TTL, text },
+      { name: target, type: A, ttl: TTL, address: this.address },
+    ];
+    this.own.set(serviceKey(name, type), records);
+    this.tell(records);
+  }
+
+  unpublish({ name, type }: Pick<Service, 'name' | 'type'>): void {
+    const records = this.own.get(serviceKey(name, type));
+    if (!records) return;
+    this.own.delete(serviceKey(name, type));
     this.send([], farewell(records));
   }
 
@@ -164,7 +203,8 @@ export class MdnsDiscovery implements Discovery {
     for (const { name, type } of questions) {
       const key = nameKey(name);
       if (key === nameKey(SERVICES) && this.own.size && (type === PTR || type === ANY)) {
-        found.add({ name: SERVICES, type: PTR, ttl: TTL, target: BEOCORE });
+        const types = new Map([...this.own.values()].flat().flatMap((r) => (r.type === PTR ? [[nameKey(r.name), r.name] as const] : [])));
+        for (const target of types.values()) found.add({ name: SERVICES, type: PTR, ttl: TTL, target });
       }
       for (const records of this.own.values()) {
         const hits = records.filter((r) => nameKey(r.name) === key && (type === ANY || type === r.type));
@@ -201,6 +241,8 @@ export class MdnsDiscovery implements Discovery {
     return [...this.seen.values()].some(({ record }) => record.type === SRV && nameKey(record.target) === nameKey(name));
   }
 }
+
+const serviceKey = (name: string, type: string): string => `${type} ${name}`;
 
 /** @internal The jid in the name of a service. A product that finds its name taken goes on with a number behind it: `jid (2)`. */
 export const plainJid = (instance: string): string => instance.replace(/ \(\d+\)$/, '');

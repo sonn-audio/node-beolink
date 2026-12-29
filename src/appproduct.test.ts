@@ -1,0 +1,138 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { connect } from 'node:net';
+import { test } from 'node:test';
+import { AppProduct } from './appproduct.js';
+import type { Service } from './discovery.js';
+import { WebProduct } from './webproduct.js';
+import type { ProductNews } from './news.js';
+
+const free = async (): Promise<number> => {
+  const { createServer } = await import('node:net');
+  const server = createServer().listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const { port } = server.address() as { port: number };
+  await new Promise((resolve) => server.close(resolve));
+  return port;
+};
+
+async function room(t: { after(fn: () => unknown): void }) {
+  const known = new Map<string, Service>();
+  const publisher = {
+    start: async () => undefined,
+    publish: (service: Service) => void known.set(service.type, service),
+    unpublish: (service: Service) => void known.delete(service.type),
+  };
+  const port = await free();
+  const product = new AppProduct({ name: 'Keuken', serial: '90000001', address: '127.0.0.1', port, publisher, sources: [{ id: 'turntable', name: 'Platenspeler' }, { id: 'radio1', name: 'Radio 1' }] });
+  await product.start();
+  t.after(() => product.stop());
+  return { product, known, port, origin: `http://127.0.0.1:${port}` };
+}
+
+const raw = async (port: number, text: string): Promise<string> => {
+  const socket = connect(port, '127.0.0.1');
+  let answer = '';
+  socket.on('data', (data) => (answer += data));
+  socket.write(text);
+  await once(socket, 'close');
+  return answer;
+};
+
+test('the app finds a room, and gets an answer to its ping with bare line ends', async (t) => {
+  const { product, known, port } = await room(t);
+  assert.equal(product.jid, '3051.1293042.90000001@products.bang-olufsen.com');
+  const { text, ...remote } = known.get('_beoremote._tcp')!;
+  assert.deepEqual(remote, { name: 'Keuken', type: '_beoremote._tcp', host: 'BeoSound-Core-90000001.local', port });
+  assert.equal(text!['jid'], product.jid);
+  assert.ok(text!['mac'], 'the app leaves out a product without one');
+  assert.equal(await raw(port, 'GET /Ping HTTP/1.0\nHost: 127.0.0.1\nConnection: Close\n\n'), `HTTP/1.1 200 OK\r\nConnection: close\r\nDevice-Jid: ${product.jid}\r\nContent-Length: 0\r\n\r\n`);
+  assert.match(await raw(port, 'GET /Other HTTP/1.0\nHost: x\n\n'), /^HTTP\/1\.1 400 /);
+  await product.stop();
+  assert.equal(known.size, 0);
+});
+
+test('the app adds a room: it reads it, gives it a name, and sees an update check end', async (t) => {
+  const { product, origin } = await room(t);
+  const device = await fetch(`${origin}/BeoDevice/`);
+  assert.equal(device.headers.get('device-jid'), product.jid);
+  const { beoDevice } = (await device.json()) as { beoDevice: { productId: object; productFriendlyName: { productFriendlyName: string } } };
+  assert.deepEqual(beoDevice.productId, { productType: 'EZ3', typeNumber: '3051', serialNumber: '90000001', itemNumber: '1293042' });
+  assert.equal(beoDevice.productFriendlyName.productFriendlyName, 'Keuken');
+  const named = await fetch(`${origin}/BeoDevice/productFriendlyName/`, { method: 'PUT', body: '{"productFriendlyName":{"productFriendlyName":"Anders"}}' });
+  assert.equal(((await named.json()) as { productFriendlyName: string }).productFriendlyName, 'Keuken');
+  const state = async () => ((await (await fetch(`${origin}/BeoDevice/softwareUpdate/`)).json()) as { profile: { softwareUpdate: { state: { state: string } } } }).profile.softwareUpdate.state.state;
+  assert.equal(await state(), 'idle');
+  await fetch(`${origin}/BeoDevice/softwareUpdate/state`, { method: 'PUT', body: '{"state":{"state":"checkingForUpdates"}}' });
+  assert.equal(await state(), 'checkingForUpdates');
+  await new Promise((resolve) => setTimeout(resolve, 1700));
+  assert.equal(await state(), 'idle');
+});
+
+test('an account the app hands over is not kept or given back', async (t) => {
+  const { origin } = await room(t);
+  const url = `${origin}/BeoDevice/credentials/credential`;
+  const answer = await (await fetch(url, { method: 'POST', body: '{"secureToken":"geheim"}' })).text();
+  assert.ok(!answer.includes('geheim'));
+  assert.ok(!(await (await fetch(url)).text()).includes('geheim'));
+});
+
+test('sources are shown in the app and chosen there', async (t) => {
+  const { product, origin } = await room(t);
+  const { sources } = (await (await fetch(`${origin}/BeoZone/Zone/Sources/`)).json()) as { sources: [string, { friendlyName: string; sourceType: { type: string } }][] };
+  assert.deepEqual(sources.map(([id, { friendlyName, sourceType }]) => [id, friendlyName, sourceType.type]), [
+    [`linein-turntable:${product.jid}`, 'Platenspeler', 'LINE IN'],
+    [`linein-radio1:${product.jid}`, 'Radio 1', 'LINE IN'],
+  ]);
+  const chosen: string[] = [];
+  product.on('source', (id) => chosen.push(id));
+  product.on('off', () => chosen.push('off'));
+  const choose = (id: string) => fetch(`${origin}/BeoZone/Zone/ActiveSources/`, { method: 'POST', body: JSON.stringify({ primaryExperience: { source: { id, friendlyName: 'x' } } }) });
+  assert.equal((await choose(`linein-radio1:${product.jid}`)).status, 200);
+  // It is no longer there: nothing starts, and it is no error either.
+  assert.equal((await choose(`linein-gone:${product.jid}`)).status, 200);
+  await fetch(`${origin}/BeoZone/Zone/ActiveSources/primaryExperience`, { method: 'DELETE' });
+  assert.deepEqual(chosen, ['radio1', 'off']);
+});
+
+test('what plays is followed and controlled as on any product', async (t) => {
+  const { product, origin } = await room(t);
+  product.setVolume(50);
+  const news: ProductNews[] = [];
+  const asked: unknown[] = [];
+  product.on('command', (command) => asked.push(command));
+  product.on('level', (level) => asked.push(level));
+  product.on('muted', (muted) => asked.push(muted));
+  const app = new WebProduct(origin);
+  app.on('news', (one) => news.push(one));
+  app.start();
+  t.after(() => app.stop());
+  await once(app, 'online');
+  const heard = async (type: ProductNews['type'], count = 1) => {
+    for (let i = 0; i < 100 && news.filter((one) => one.type === type).length < count; i++) await new Promise((resolve) => setTimeout(resolve, 10));
+    return news.filter((one) => one.type === type).at(-1) as Record<string, unknown> | undefined;
+  };
+  assert.deepEqual(await heard('volume'), { type: 'volume', level: 45, muted: false, maximum: 90 });
+  product.setPlaying({ source: 'turntable', state: 'play', track: { title: 'So What', artist: 'Miles Davis', duration: 562 }, position: 7 });
+  const source = await heard('source', 2);
+  assert.equal((source!['source'] as { name: string }).name, 'Platenspeler');
+  assert.equal(source!['state'], 'play');
+  assert.equal((await heard('track'))!['title'], 'So What');
+  product.setPlaying({ source: null, state: 'play', track: { title: 'NPO Radio 1' } });
+  assert.equal((await heard('station'))!['name'], 'NPO Radio 1');
+  await app.command('pause');
+  await app.command('next');
+  await fetch(`${origin}/BeoZone/Zone/Stream/Forward/Release`, { method: 'POST' });
+  await app.setLevel(90);
+  await fetch(`${origin}/BeoZone/Zone/Sound/Volume/Speaker/Muted`, { method: 'PUT', body: '{"muted":true}' });
+  assert.deepEqual(asked, ['pause', 'next', 100, true]);
+});
+
+test('a question without an answer is told, and too much is refused', async (t) => {
+  const { product, origin } = await room(t);
+  const unknown: object[] = [];
+  product.on('unhandled', (question) => unknown.push(question));
+  assert.equal((await fetch(`${origin}/BeoHome/trigger/`)).status, 404);
+  assert.deepEqual(unknown, [{ method: 'GET', path: '/BeoHome/trigger' }]);
+  assert.equal((await fetch(`${origin}/BeoZone/Zone/ActiveSources`, { method: 'POST', body: 'x'.repeat(70_000) }).catch(() => ({ status: 413 }))).status, 413);
+});

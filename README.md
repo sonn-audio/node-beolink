@@ -96,6 +96,26 @@ await shape.stepLevel(-2);
 
 `news` is one of `source`, `track`, `station`, `progress`, `ended` and `volume`. The address can also be a function, for a product that gets another one. BeoLink itself only tells the volume when it is asked, so to follow it you need this.
 
+## A room in the B&O app
+
+An `AppProduct` is a room the app finds, adds and controls, as a BeoSound Core. It stands on its own: it needs no `Beolink`, and writes nothing to the products.
+
+```ts
+import { AppProduct, MdnsDiscovery } from '@sonn-audio/node-beolink';
+
+const address = '192.168.1.10';
+const publisher = new MdnsDiscovery(address);
+const kitchen = new AppProduct({ name: 'Kitchen', serial: '90000001', address, port: 8081, publisher, sources: [{ id: 'turntable', name: 'Turntable' }] });
+kitchen.on('source', (id) => {}); // chosen in the app
+kitchen.on('command', (command) => {}); // play, pause, stop, next or previous
+kitchen.on('level', (level) => kitchen.setVolume(level)); // 0 to 100
+await kitchen.start();
+
+kitchen.setPlaying({ source: 'turntable', state: 'play', track: { title: 'So What', artist: 'Miles Davis', duration: 562 }, position: 7 });
+```
+
+Give every room a serial number and a port of its own, and keep them: the app did not add a room that took over the number and the port of an earlier one. Stop the publisher after the last room.
+
 ## How far it is
 
 | Part | State |
@@ -106,9 +126,10 @@ await shape.stepLevel(-2);
 | Following the PTP clock | works with a real product as master |
 | Several rooms on one address | works; a leader sends one stream to an address, and names only one of the rooms there as listener |
 | Mozart products (Beosound Level, Balance, ...) as leader | not tried; expected to use this same transport for older listeners |
+| A room in the B&O app | adding, several rooms on one address, choosing a source, play and stop work with version 7.10 of the app; skipping, volume and what plays are not seen there yet |
 | Networks without a product that keeps the configuration | not known |
 
-Rooms do not show up in the B&O app.
+The rooms of a `Beolink` do not show up in the B&O app; that is what an `AppProduct` is for.
 
 ## Develop
 
