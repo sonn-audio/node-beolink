@@ -119,6 +119,7 @@ shape.start(); // begins with how things are now, until stop()
 await shape.command('next');
 await shape.setLevel(30);
 await shape.stepLevel(-2);
+await shape.takeAlong('3051.1293042.12345678@products.bang-olufsen.com'); // that one plays along
 ```
 
 `news` is one of `source`, `track`, `station`, `progress`, `ended` and `volume`. The address can also be a function, for a product that gets another one. BeoLink itself only tells the volume when it is asked, so to follow it you need this.

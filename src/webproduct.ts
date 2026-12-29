@@ -75,6 +75,16 @@ export class WebProduct extends EventEmitter<ProductEvents> {
     await this.request('POST', `${COMMANDS[command]}${parameter ? `/${encodeURIComponent(parameter)}` : ''}`);
   }
 
+  /** Has another product play along with what this one plays, as multiroom in the app does. */
+  async takeAlong(jid: string): Promise<void> {
+    await this.request('POST', 'ActiveSources/primaryExperience', { listener: { jid } });
+  }
+
+  /** Has the product stop what it plays. What it only plays along with goes on without it. */
+  async letGo(): Promise<void> {
+    await this.request('DELETE', 'ActiveSources/primaryExperience');
+  }
+
   /** Within the scale of the product. Of levels that follow each other quickly only the last is sure to be sent. */
   async setLevel(level: number): Promise<void> {
     if (this.maximum === null) await this.readLevel();

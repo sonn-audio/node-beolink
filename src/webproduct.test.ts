@@ -83,6 +83,8 @@ test('a product is followed, over a lost connection, and does what it is asked',
   await product.command('next');
   await product.command('join', 'a b');
   await assert.rejects(product.command('pause'), /http 404/);
+  await product.takeAlong('1.2.3@x');
+  await product.letGo();
   assert.deepEqual(asked, [
     'GET /BeoZone/Zone/Sound/Volume/Speaker',
     'PUT /BeoZone/Zone/Sound/Volume/Speaker/Level {"level":45}',
@@ -91,6 +93,8 @@ test('a product is followed, over a lost connection, and does what it is asked',
     'POST /BeoZone/Zone/Stream/Forward',
     'POST /BeoZone/Zone/Device/OneWayJoin/a%20b',
     'POST /BeoZone/Zone/Stream/Pause',
+    'POST /BeoZone/Zone/ActiveSources/primaryExperience {"listener":{"jid":"1.2.3@x"}}',
+    'DELETE /BeoZone/Zone/ActiveSources/primaryExperience',
   ]);
   ears[0]!.end();
   const [{ retryMs }] = (await once(product, 'offline')) as [{ retryMs: number }];
