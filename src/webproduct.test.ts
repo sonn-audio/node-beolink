@@ -10,10 +10,10 @@ const ORIGIN = 'http://192.0.2.1:8080';
 const said = (type: string, data: object) => ({ notification: { type, data } });
 
 test('what a product says is read: source, track, station, time and volume', () => {
-  const source = { id: 'beoradio:1.2.3@x', friendlyName: 'B&O Radio', sourceType: { type: 'BEO RADIO' }, category: 'RADIO', product: { jid: '1.2.3@x' } };
+  const source = { id: 'beoradio:1.2.3@x', friendlyName: 'B&O Radio', sourceType: { type: 'BEO RADIO' }, category: 'RADIO', product: { jid: '1.2.3@x', friendlyName: 'Core' } };
   assert.deepEqual(readNews(said('SOURCE', { primary: 'beoradio:1.2.3@x', primaryJid: '1.2.3@x', primaryExperience: { source, state: 'play' } }), ORIGIN), {
     type: 'source',
-    source: { name: 'B&O Radio', id: 'beoradio:1.2.3@x', jid: '1.2.3@x', type: 'BEO RADIO', category: 'RADIO' },
+    source: { name: 'B&O Radio', id: 'beoradio:1.2.3@x', jid: '1.2.3@x', type: 'BEO RADIO', category: 'RADIO', product: 'Core' },
     state: 'play',
   });
   assert.deepEqual(readNews(said('SOURCE', {}), ORIGIN), { type: 'source', source: { id: '' } });
