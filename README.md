@@ -132,6 +132,8 @@ await shape.stepLevel(-2);
 await shape.takeAlong('3051.1293042.12345678@products.bang-olufsen.com'); // that one plays along
 ```
 
+The connection is opened again by itself, within two seconds; `offline` comes at every try that fails.
+
 The app shows the queue of the product itself. `setQueue` puts tracks in it, in place of what is there, and tells the ids they got; give the id of what plays along with `nowPlaying`, so it is marked:
 
 ```ts

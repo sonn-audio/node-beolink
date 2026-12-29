@@ -3,8 +3,10 @@ import { readNews, readSources, type ProductNews, type ProductSource } from './n
 
 const PORT = 8080;
 const TIMEOUT = 5000;
-const RETRY_LEAST = 1000;
-const RETRY_MOST = 15_000;
+const RETRY_LEAST = 200;
+const RETRY_MOST = 2000;
+/** Asked for in seconds, as the app does: without it a product closes the connection after five minutes. */
+const KEEP_OPEN = 86_400;
 /** The app itself fills a queue in parts, with a breath in between. */
 const QUEUE_PART = 25;
 const QUEUE_BREATH = 100;
@@ -201,15 +203,15 @@ export class WebProduct extends EventEmitter<ProductEvents> {
       }, SILENCE);
     let silence = quiet();
     try {
-      const response = await fetch(`${this.origin}/BeoNotify/Notifications`, { signal: abort.signal });
+      const response = await fetch(`${this.origin}/BeoNotify/Notifications?timeout=${KEEP_OPEN}`, { signal: abort.signal });
       if (!response.ok || !response.body) throw new Error(`http ${response.status}`);
-      this.failures = 0;
       this.emit('online');
       const decoder = new TextDecoder();
       let rest = '';
       for await (const chunk of response.body) {
         clearTimeout(silence);
         silence = quiet();
+        this.failures = 0;
         const lines = (rest + decoder.decode(chunk as Uint8Array, { stream: true })).split('\n');
         rest = lines.pop()!;
         for (const line of lines) if (this.abort === abort) this.read(line);
@@ -220,7 +222,7 @@ export class WebProduct extends EventEmitter<ProductEvents> {
       clearTimeout(silence);
     }
     if (this.abort !== abort) return;
-    const retryMs = Math.min(RETRY_MOST, RETRY_LEAST * 2 ** Math.min(5, ++this.failures)) + Math.floor(Math.random() * 250);
+    const retryMs = Math.min(RETRY_MOST, RETRY_LEAST * 2 ** Math.min(5, this.failures++));
     this.retry = setTimeout(() => void this.listen(), retryMs);
     this.emit('offline', { reason, retryMs });
   }

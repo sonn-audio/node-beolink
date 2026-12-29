@@ -57,7 +57,7 @@ test('a product is followed, over a lost connection, and does what it is asked',
   const asked: string[] = [];
   const ears: ServerResponse[] = [];
   const web = createServer((request, response) => {
-    if (request.url === '/BeoNotify/Notifications') {
+    if (request.url === '/BeoNotify/Notifications?timeout=86400') {
       ears.push(response);
       const line = JSON.stringify(said('VOLUME', { speaker: { level: 20 + ears.length, range: { maximum: 90 } } }));
       response.write(`${line.slice(0, 30)}`);
@@ -109,7 +109,7 @@ test('a product is followed, over a lost connection, and does what it is asked',
   ]);
   ears[0]!.end();
   const [{ retryMs }] = (await once(product, 'offline')) as [{ retryMs: number }];
-  assert.ok(retryMs >= 2000 && retryMs < 2500);
+  assert.equal(retryMs, 200);
   await once(product, 'news');
   assert.equal(product.level, 22);
   product.stop();
