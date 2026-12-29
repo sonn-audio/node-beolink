@@ -2,7 +2,7 @@
 
 BeoLink Multiroom for Node.js. It makes a room a product on the BeoLink network, so Bang & Olufsen products can play to it, and it can play to them. Audio is PCM, with the moment it should sound.
 
-No dependencies. Not affiliated with Bang & Olufsen.
+Its only dependency is `ws`. Not affiliated with Bang & Olufsen.
 
 ## Use
 
