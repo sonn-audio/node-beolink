@@ -239,7 +239,7 @@ test('the products hear what plays, once for a track, and how far it is, once fo
   assert.deepEqual(heard.map((body) => /<type>([A-Z_]+)</.exec(body)![1]), ['PROGRESS_INFORMATION', 'NOW_PLAYING_STORED_MUSIC', 'PROGRESS_INFORMATION']);
   assert.match(heard[1]!, /<url>http:\/\/x\/y\.png\?a=1&amp;b=2<\/url><size>large<\/size><mediatype>image\/png</);
   // Without a duration a product would drop the track.
-  assert.match(heard[1]!, /<duration>0</);
+  assert.match(heard[1]!, /<duration>1</);
   assert.doesNotMatch(heard[2]!, /uration>/);
   assert.notEqual(/plid-\d+/.exec(heard[0]!)![0], /plid-\d+/.exec(heard[1]!)![0]);
   await close();
@@ -281,7 +281,7 @@ test('a product chooses a source, and another one within the same session, over 
     playbacks.push(playback);
   });
   assert.equal(textOf(await product.choose('linein-deck'), 'connectionId'), FIRST);
-  assert.match(await product.status(), /<primary>linein-deck:1790.*<friendlyName>Turntable<.*<type>MUSIC<.*<state>play</);
+  assert.match(await product.status(), /<primary>linein-deck:1790.*<friendlyName>Turntable<.*<type>A\.AUX<.*<state>play</);
   playbacks[0]!.write(pcm(0, 1062), process.hrtime.bigint());
   await settle();
   // The same once more is no other choice.

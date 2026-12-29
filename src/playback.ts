@@ -7,6 +7,8 @@ import type { Clock } from './clock.js';
 import type { SourceEntry } from './source.js';
 import { escapeXml, textOf } from './xml.js';
 
+/** Seconds, for a track that has no length. The B&O app moves its progress bar only up to there. */
+const UNKNOWN_DURATION = 1;
 const FRAME = FPS_FORMAT.channels * (FPS_FORMAT.bitDepth / 8);
 /** How far the audio may be from where the packets before it left off. Further is a new start. */
 const JUMP = 20_000_000n;
@@ -420,8 +422,9 @@ export class Playback extends EventEmitter<PlaybackEvents> {
       const data = `<name>${escapeXml(station)}</name><genre></genre><country></country><languages></languages><image>${picture}</image><liveDescription>${escapeXml(live)}</liveDescription><stationId>station-${this.item}</stationId><playQueueItemId>beoradio</playQueueItemId>`;
       return { type: 'NOW_PLAYING_NET_RADIO', data };
     }
-    // A BeoSound Shape drops a track without a duration, and goes on showing the one before it.
-    const { title, artist = '', album = '', duration = 0 } = track;
+    // A BeoSound Shape drops a track without a duration, and the B&O app one that has 0.
+    const { title, artist = '', album = '' } = track;
+    const duration = track.duration || UNKNOWN_DURATION;
     const data =
       `<name>${escapeXml(title)}</name><duration>${Math.round(duration)}</duration><trackId>${this.item}</trackId><trackImage>${picture}</trackImage>` +
       `<artist>${escapeXml(artist)}</artist><artistImage></artistImage><album>${escapeXml(album)}</album><albumImage></albumImage><genre></genre>${this.place()}`;
