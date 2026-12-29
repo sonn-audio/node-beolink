@@ -94,7 +94,20 @@ export interface AppQueue {
 }
 
 /** What the app wants done to the queue. `before` is null for the end. */
-export type AppQueueChange = { action: 'play' | 'remove'; id: string } | { action: 'move'; id: string; before: string | null } | { action: 'clear' };
+export type AppQueueChange = { action: 'play' | 'remove'; id: string } | { action: 'move'; id: string; before: string | null } | { action: 'clear' } | AppQueueAdd;
+
+/** A track of a media server on the network, chosen in the app. An album comes as one of these for each track, in order. */
+export interface AppQueueAdd {
+  action: 'add';
+  /** Where the media server has it. */
+  url: string;
+  title: string;
+  artist: string;
+  /** Its place, counted from the start of the queue. Can be past the end. */
+  index: number;
+  /** Whether it is to play now. */
+  play: boolean;
+}
 
 /** A pair of speakers on the USB socket. The app knows `Beolab 50` and `Beolab 90`, written like that. */
 export interface UsbSpeakers {
@@ -120,15 +133,17 @@ interface AppProductEvents {
   level: [number];
   muted: [boolean];
   queue: [AppQueueChange];
+  /** Another place in what plays, in seconds. Only of a `ConnectCore`. */
+  seek: [number];
   /** Has the product with this jid play along. */
   join: [jid: string];
   /** Takes the product with this jid out. */
   leave: [jid: string];
   /** A disc was chosen in the app, of the source with this id. Only for a `ConnectCore`. */
   disc: [source: string, disc: number];
-  /** The app asked for something there is no answer to. */
   /** The speakers on USB were set up in the app. Only of a `ConnectCore`. */
   speakers: [UsbSpeakers];
+  /** The app asked for something there is no answer to. */
   unhandled: [{ method: string; path: string }];
 }
 
@@ -172,7 +187,7 @@ export class AppProduct extends EventEmitter<AppProductEvents> {
   protected kind: AppKind = 'music';
   private standby: NodeJS.Timeout | null = null;
   /** The place in the queue of what plays, or null without a queue. */
-  private item: string | null = null;
+  protected item: string | null = null;
   private revision = 1;
   protected position = 0;
   /** When what plays began, as the products write it. */

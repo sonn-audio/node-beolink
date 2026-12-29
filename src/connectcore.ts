@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import { WebSocketServer } from 'ws';
-import { AppProduct, asRecord, borrowedId, listen, shut, type AppCommand, type AppModel, type AppProductOptions, type AppSource, type AppState, type Reply, type UsbSpeakers } from './appproduct.js';
+import { AppProduct, asRecord, borrowedId, listen, shut, type AppCommand, type AppModel, type AppProductOptions, type AppQueue, type AppSource, type AppState, type AppTrack, type Reply, type UsbSpeakers } from './appproduct.js';
 
 /** The app looks for a CD changer at this item number alone, whatever the type. */
 const CONNECT_CORE: AppModel = { type: '3058', item: '1454530', code: 'EZ4', host: 'Beoconnect-Core', family: 'mozart', software: '1.9.0.30523' };
@@ -14,6 +14,12 @@ const CHANGER = 'classicsAdapter';
 const DISC = `${CHANGER}://CD/`;
 /** The app opens the changer for exactly this many. */
 const DISCS = [1, 2, 3, 4, 5, 6];
+/** How the app calls music of a media server. */
+const MEDIA_SERVER = 'dlna';
+/** The most of the queue in one answer. The app asks for 20. */
+const QUEUE_PAGE = 100;
+const REPEAT = { off: 'none', all: 'all', one: 'track' };
+const NOWHERE = '00000000-0000-0000-0000-000000000000';
 const BUTTONS = [1, 2, 3, 4];
 /** Shown whatever comes after it. The app leaves out most other kinds. */
 const INPUT = 'lineIn://';
@@ -26,6 +32,8 @@ export interface ConnectCoreOptions extends AppProductOptions {
   /** Only for tests: the app always takes 80 and 9339. */
   apiPort?: number;
   newsPort?: number;
+  /** Whether a track of a media server can be played. Without this none can. */
+  plays?: (url: string) => boolean;
 }
 
 /** Something in the list of the app. `uri` is what the app calls it. */
@@ -48,9 +56,12 @@ export class ConnectCore extends AppProduct {
   private beat: NodeJS.Timeout | null = null;
   private readonly ports: { api: number; news: number };
   private speakers: UsbSpeakers | undefined;
+  private readonly plays: ((url: string) => boolean) | undefined;
   private awake = false;
   /** The app gives the changer a name of its own, and does so again as long as it is not kept. */
   private changerName = 'Classics Adapter';
+  /** The places in the queue the app was told of, by what it calls them. */
+  private places = new Map<string, { id: string; index: number }>();
   /** What the app was last told, by the type of the news. */
   private told = new Map<string, string>();
 
@@ -58,6 +69,7 @@ export class ConnectCore extends AppProduct {
     super(options, CONNECT_CORE);
     this.ports = { api: options.apiPort ?? API_PORT, news: options.newsPort ?? NEWS_PORT };
     this.speakers = options.speakers;
+    this.plays = options.plays;
     const { serial, name } = options;
     const { type: tn, item, software: fv } = CONNECT_CORE;
     this.services.push({ name, type: '_bangolufsen._tcp', host: this.host, port: this.ports.api, text: { tn, in: item, sn: serial, fn: name, fv, wa: this.mac } });
@@ -111,6 +123,11 @@ export class ConnectCore extends AppProduct {
     this.tellAll();
   }
 
+  override queueChanged(): void {
+    super.queueChanged();
+    this.push(['WebSocketEventNotification', { value: 'queueHasBeenChanged', code: '' }]);
+  }
+
   override setVolume(level: number, muted = false): void {
     super.setVolume(level, muted);
     this.tellAll();
@@ -142,7 +159,7 @@ export class ConnectCore extends AppProduct {
     } catch {
       return [400, {}];
     }
-    if (method !== 'GET') return this.act(method, page, body);
+    if (method !== 'GET') return this.act(method, page, body, query);
     const answer = this.read(page, query);
     // Without content only where the app expects it: anywhere else an empty answer brings it down.
     return answer === undefined ? [404, {}] : [answer === null ? 204 : 200, answer];
@@ -222,48 +239,29 @@ export class ConnectCore extends AppProduct {
     if (this.playsDisc()) return { uri: `${DISC}${this.disc()}`, name: `CD ${this.disc()}`, kind: CHANGER };
     const { id, name } = this.playing()!;
     // The kind decides on the buttons and on the picture, so it is that of what plays, not that of what was chosen.
-    return { uri: `${INPUT}${id}`, name, kind: this.kind === 'radio' ? 'netRadio' : this.kind === 'linein' ? 'lineIn' : 'uriStreamer' };
+    // For music of a media server alone it shows the queue, and lets the user seek.
+    return { uri: `${INPUT}${id}`, name, kind: this.kind === 'radio' ? 'netRadio' : this.kind === 'linein' ? 'lineIn' : this.item === null ? 'uriStreamer' : MEDIA_SERVER };
   }
 
   private describeSource(item: Item | null): object {
-    return { id: item?.uri ?? '', name: item?.name ?? '', type: { value: item?.kind ?? 'unknown' }, isEnabled: true, isPlayable: true, isMultiroomAvailable: true, isSeekable: false };
+    return { id: item?.uri ?? '', name: item?.name ?? '', type: { value: item?.kind ?? 'unknown' }, isEnabled: true, isPlayable: true, isMultiroomAvailable: true, isSeekable: item?.kind === MEDIA_SERVER };
   }
 
   private metadata(): object {
     const now = this.now();
     const track = now ? this.track : null;
-    const duration = Math.round(track?.duration ?? 0);
     const discs = this.playsDisc();
     // From the title the app takes every digit for the number of the disc, and falls over one it does not know.
     const bare = track?.title.replace(/\d+/g, '').replace(/\s+/g, ' ').trim();
     const title = discs ? (!bare || track?.title === this.source?.name || /^(track|cd)$/i.test(bare) ? `CD ${this.disc()}` : `CD ${this.disc()} · ${bare}`) : (track?.title ?? '');
     return {
+      ...describeTrack({ ...track, title }),
       // The app sees by this that there is another track.
-      id: now ? parseInt(hash(JSON.stringify([now.uri, title, track])).slice(0, 7), 16) : 0,
-      title,
-      artistName: track?.artist ?? '',
-      albumName: track?.album ?? '',
-      organization: track?.station ?? '',
-      track: track?.number ?? 1,
-      trackCount: 1,
-      totalDuration: duration,
-      totalDurationSeconds: duration,
-      art: track?.image ? [{ hasLocalImage: false, key: '', size: 'large', url: track.image }] : [],
-      bitdepth: 16,
-      bitrate: 1411,
-      samplerate: 44_100,
-      containerName: '',
-      encoding: 'pcm',
-      genre: '',
-      inputChannels: '2',
-      outputChannels: '2',
-      isExplicit: false,
-      queueId: '00000000-0000-0000-0000-000000000000',
+      id: now ? number(JSON.stringify([now.uri, title, track])) : 0,
+      queueId: now?.kind === MEDIA_SERVER ? guid(`queue ${this.item}`) : NOWHERE,
       remoteLeader: this.leader && now ? { audioTransport: 'wireless', friendlyName: this.leader.name ?? '', jid: this.leader.jid } : { audioTransport: '', friendlyName: '', jid: '' },
-      remoteSource: '',
       source: now?.kind ?? '',
       sourceInternalId: now?.uri ?? '',
-      tags: [],
       uri: now?.uri ?? '',
     };
   }
@@ -312,6 +310,91 @@ export class ConnectCore extends AppProduct {
     );
   }
 
+  /** Null when what plays does not come from the queue. */
+  private queue(start: number, count: number): AppQueue | null {
+    return this.item === null ? null : (this.options.queue?.(start, count) ?? null);
+  }
+
+  /** A part of the queue, from its start or from what comes after a place in it. */
+  private queueItems(query: URLSearchParams): object[] {
+    const count = Math.min(QUEUE_PAGE, Math.max(1, Number(query.get('count')) || QUEUE_PAGE));
+    const after = query.get('after_id');
+    const last = after ? this.placeOf(after) : null;
+    if (after && !last) return [];
+    const start = last ? last.index + 1 : 0;
+    return (this.queue(start, count)?.items ?? []).map((item, offset) => {
+      const queueId = guid(`queue ${item.id}`);
+      this.places.set(queueId, { id: item.id, index: start + offset });
+      return { ...describeTrack(item), id: number(item.id), queueId, source: MEDIA_SERVER, sourceInternalId: queueId, uri: '' };
+    });
+  }
+
+  /** What the app means by an id it was given, and where that is by now. */
+  private placeOf(queueId: string): { id: string; index: number } | null {
+    const place = this.places.get(queueId);
+    if (place && this.queue(place.index, 1)?.items[0]?.id === place.id) return place;
+    this.places.clear();
+    const total = this.queue(0, 0)?.total ?? 0;
+    for (const [index, { id }] of (this.queue(0, total)?.items ?? []).entries()) this.places.set(guid(`queue ${id}`), { id, index });
+    return this.places.get(queueId) ?? null;
+  }
+
+  private editQueue(method: string, page: string, sent: Record<string, unknown>, query: URLSearchParams): Reply | null {
+    if (method === 'POST' && page === '') {
+      const { uri, index, startNowFromPosition, metadata, type } = sent;
+      if (typeof uri !== 'string' || type !== 'track' || !this.plays?.(uri)) return [400, {}];
+      const { title, artistName } = asRecord(metadata);
+      this.emit('queue', {
+        action: 'add',
+        url: uri,
+        title: typeof title === 'string' ? title : '',
+        artist: typeof artistName === 'string' ? artistName : '',
+        index: typeof index === 'number' ? Math.max(0, Math.floor(index)) : 0,
+        // The number in it is the place in the queue once more.
+        play: typeof startNowFromPosition === 'number',
+      });
+      return [204, null];
+    }
+    if (method === 'POST' && page === '/clear') {
+      this.emit('queue', { action: 'clear' });
+      return [201, {}];
+    }
+    if (method === 'POST' && page === '/start') {
+      const place = typeof sent['id'] === 'string' ? this.placeOf(sent['id']) : null;
+      if (place) this.emit('queue', { action: 'play', id: place.id });
+      else if (sent['id']) return [400, {}];
+      else this.emit('command', 'play');
+      return [201, {}];
+    }
+    if (method === 'PUT' && page === '/settings') {
+      const { shuffle, repeat } = this.queueSettings();
+      if (typeof sent['shuffle'] === 'boolean' && sent['shuffle'] !== shuffle) this.emit('command', 'shuffle');
+      if (typeof sent['repeat'] === 'string' && (sent['repeat'] === 'none') !== (repeat === 'none')) this.emit('command', 'repeat');
+      return [204, null];
+    }
+    if (method === 'POST' && page === '/move') {
+      const place = this.placeOf(query.get('id') ?? '');
+      const to = Number(query.get('index') ?? NaN);
+      if (!place || !Number.isInteger(to) || to < 0) return [400, {}];
+      // The app tells the place it is to have, which counts without the one that moves.
+      const before = this.queue(to > place.index ? to + 1 : to, 1)?.items[0]?.id ?? null;
+      if (to !== place.index) this.emit('queue', { action: 'move', id: place.id, before });
+      return [204, null];
+    }
+    if (method === 'DELETE') {
+      const place = this.placeOf(page.slice(1));
+      if (!place) return [400, {}];
+      this.emit('queue', { action: 'remove', id: place.id });
+      return [204, null];
+    }
+    return null;
+  }
+
+  private queueSettings(): { consume: boolean; gapless: boolean; repeat: string; shuffle: boolean } {
+    const queue = this.queue(0, 0);
+    return { consume: false, gapless: true, repeat: REPEAT[queue?.repeat ?? 'off'], shuffle: queue?.shuffle ?? false };
+  }
+
   /** Undefined when there is no such page, null for one without content. */
   private read(page: string, query: URLSearchParams): object | null | undefined {
     if (Object.hasOwn(FIXED, page)) return FIXED[page];
@@ -334,6 +417,12 @@ export class ConnectCore extends AppProduct {
         return this.describeSource(this.now());
       case 'playback/state':
         return { state: { value: STATES[this.state] }, source: this.describeSource(this.now()), progress: this.progress(), metadata: this.metadata() };
+      case 'playback/queue':
+        return { items: this.queueItems(query) };
+      case 'playback/queue/count':
+        return { count: this.queue(0, 0)?.total ?? 0 };
+      case 'playback/queue/settings':
+        return this.queueSettings();
       case 'state':
         return { power: this.power(), volume: this.loudness() };
       case 'state/power':
@@ -379,8 +468,15 @@ export class ConnectCore extends AppProduct {
   }
 
   /** The app takes one status for done, a different one for each. */
-  private act(method: string, page: string, body: string): Reply {
+  private act(method: string, page: string, body: string, query: URLSearchParams): Reply {
     const sent = parse(body);
+    if (/^playback\/queue(\/|$)/.test(page)) return this.editQueue(method, page.slice('playback/queue'.length), sent, query) ?? [404, {}];
+    if (page === 'playback/seek') {
+      const position = Number(query.get('position_ms') ?? NaN);
+      if (!(position >= 0)) return [400, {}];
+      this.emit('seek', position / 1000);
+      return [204, null];
+    }
     const command = COMMANDS.get(/^playback\/command\/(\w+)$/.exec(page)?.[1] ?? '');
     if (command) {
       this.emit('command', command);
@@ -532,8 +628,6 @@ const SPEAKER_GROUP = { id: guid('speakers'), friendlyName: 'Stereo', isDeleteab
 
 /** What is the same for every room. */
 const FIXED: Record<string, object> = {
-  'playback/queue': { items: [] },
-  'playback/queue/settings': { consume: false, gapless: true, repeat: 'none', shuffle: false },
   'content-triggers': { items: [] },
   'state/microphones': { microphoneState: { value: 'off' }, microphoneSwitchState: { value: 'off' } },
   'sound/volume/settings': { default: { level: 20 }, maximum: { level: 100 } },
@@ -571,6 +665,36 @@ const line = ([eventType, eventData]: Event): string => JSON.stringify({ eventTy
 const joined = (jid: string): Event => ['WebSocketEventBeolinkJoinResult', { jid, status: 'joined', type: 'expand', error: 'ok', requestID: randomUUID() }];
 
 const hash = (text: string): string => createHash('sha1').update(text).digest('hex').slice(0, 16);
+
+const number = (text: string): number => parseInt(hash(text).slice(0, 7), 16);
+
+function describeTrack(track: Partial<AppTrack>): object {
+  const duration = Math.round(track.duration ?? 0);
+  return {
+    title: track.title ?? '',
+    artistName: track.artist ?? '',
+    albumName: track.album ?? '',
+    organization: track.station ?? '',
+    track: track.number ?? 1,
+    trackCount: 1,
+    totalDuration: duration,
+    totalDurationSeconds: duration,
+    // In the queue the app looks for the medium one, elsewhere for the large one.
+    art: track.image ? ['small', 'medium', 'large'].map((size) => ({ hasLocalImage: false, key: '', size, url: track.image })) : [],
+    bitdepth: 16,
+    bitrate: 1411,
+    samplerate: 44_100,
+    containerName: '',
+    encoding: 'pcm',
+    genre: '',
+    inputChannels: '2',
+    outputChannels: '2',
+    isExplicit: false,
+    remoteLeader: { audioTransport: '', friendlyName: '', jid: '' },
+    remoteSource: '',
+    tags: [],
+  };
+}
 
 /** The app wants a GUID for a place in the list, and the same one every time. */
 function guid(uri: string): string {

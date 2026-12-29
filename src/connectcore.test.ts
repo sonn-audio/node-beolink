@@ -303,3 +303,81 @@ test('the four buttons of the app have a text, also when there is less to choose
   assert.equal(await send('POST', 'playback/preset/3/trigger'), 404);
   assert.deepEqual(chosen, ['turntable']);
 });
+
+const queueOf = (ids: string[], current = 1) => {
+  const state = { ids, current, shuffle: false, repeat: 'off' as 'off' | 'all' | 'one' };
+  const queue = (start: number, count: number) => ({ items: state.ids.slice(start, start + count).map((id) => ({ id, title: `Track ${id}`, artist: 'Miles Davis', duration: 60, image: `http://192.0.2.1/${id}.jpg` })), total: state.ids.length, current: state.current, shuffle: state.shuffle, repeat: state.repeat });
+  return { state, queue };
+};
+
+test('the app gets the whole queue, twenty at a time', async (t) => {
+  const { state, queue } = queueOf(Array.from({ length: 45 }, (_, index) => `t${index}`));
+  const { product, get, newsPort } = await core(t, { queue });
+  assert.deepEqual([await get('playback/queue'), await get('playback/queue/count')], [{ items: [] }, { count: 0 }], 'nothing plays from it yet');
+  product.setPlaying({ source: null, state: 'play', track: { title: 'Track t1' } });
+  const playing = await get('playback/state');
+  assert.deepEqual([playing.source.type.value, playing.source.isSeekable, playing.metadata.source], ['dlna', true, 'dlna'], 'only then the app shows a queue');
+
+  const all: Json[] = [];
+  for (let after = '', more = true; more; ) {
+    const { items } = await get(`playback/queue?count=20&details=true&after_id=${after}`);
+    all.push(...items);
+    after = items.at(-1).queueId;
+    more = items.length === 20;
+  }
+  assert.deepEqual(all.map(({ title }) => title), state.ids.map((id) => `Track ${id}`));
+  assert.equal(new Set(all.map(({ queueId }) => queueId)).size, 45);
+  assert.equal(all[1]!.queueId, playing.metadata.queueId, 'the one that plays is marked by it');
+  assert.equal(all[0]!.art.find(({ size }: Json) => size === 'medium').url, 'http://192.0.2.1/t0.jpg');
+  assert.deepEqual(await get('playback/queue/count'), { count: 45 });
+
+  const { heard } = await listen(t, newsPort);
+  await heard(5);
+  product.queueChanged();
+  assert.deepEqual(await heard(1), [{ eventType: 'WebSocketEventNotification', eventData: { value: 'queueHasBeenChanged', code: '' } }]);
+
+  product.setPlaying({ source: null, state: 'play', kind: 'radio', track: { title: 'News' } });
+  assert.deepEqual([(await get('playback/queue')).items, (await get('playback/state')).metadata.queueId], [[], '00000000-0000-0000-0000-000000000000']);
+});
+
+test('what the app does to the queue is told by our own ids', async (t) => {
+  const { state, queue } = queueOf(['a', 'b', 'c', 'd']);
+  const { product, get, send } = await core(t, { queue });
+  product.setPlaying({ source: null, state: 'play', track: { title: 'Track b' } });
+  const changes: unknown[] = [];
+  product.on('queue', (change) => changes.push(change));
+  product.on('command', (command) => changes.push(command));
+  product.on('seek', (seconds) => changes.push(seconds));
+  const [a, b, c, d] = (await get('playback/queue')).items.map(({ queueId }: Json) => queueId);
+
+  assert.equal(await send('POST', 'playback/queue/start', { id: c }), 201);
+  assert.equal(await send('POST', `playback/queue/move?id=${a}&index=2`), 204);
+  assert.equal(await send('POST', `playback/queue/move?id=${d}&index=0`), 204);
+  assert.equal(await send('POST', `playback/queue/move?id=${b}&index=3`), 204);
+  assert.deepEqual(changes.splice(0), [{ action: 'play', id: 'c' }, { action: 'move', id: 'a', before: 'd' }, { action: 'move', id: 'd', before: 'a' }, { action: 'move', id: 'b', before: null }]);
+
+  state.ids = ['d', 'a', 'b'];
+  assert.equal(await send('DELETE', `playback/queue/${a}`), 204, 'it is elsewhere by now');
+  assert.equal(await send('DELETE', `playback/queue/${c}`), 400, 'it is gone');
+  assert.equal(await send('POST', 'playback/queue/clear'), 201);
+  assert.equal(await send('PUT', 'playback/seek?position_ms=61500'), 204);
+  assert.deepEqual(changes.splice(0), [{ action: 'remove', id: 'a' }, { action: 'clear' }, 61.5]);
+
+  assert.equal(await send('PUT', 'playback/queue/settings', { shuffle: true, repeat: 'none' }), 204);
+  assert.deepEqual(changes.splice(0), ['shuffle'], 'only what is not so already');
+  Object.assign(state, { shuffle: true, repeat: 'all' });
+  assert.deepEqual(await get('playback/queue/settings'), { consume: false, gapless: true, repeat: 'all', shuffle: true });
+});
+
+test('tracks of a media server can be put in the queue, when we can play them', async (t) => {
+  const { product, send } = await core(t, { plays: (url) => url.startsWith('http://192.0.2.1/') });
+  const changes: unknown[] = [];
+  product.on('queue', (change) => changes.push(change));
+  const track = (uri: string, more: object = {}) => ({ index: 2, metadata: { title: 'So What', artistName: 'Miles Davis', art: [] }, provider: { value: 'dlna' }, type: 'track', uri, ...more });
+  assert.equal(await send('POST', 'playback/queue', track('http://192.0.2.1/1.mp3', { startNowFromPosition: 2 })), 204);
+  assert.equal(await send('POST', 'playback/queue', track('http://192.0.2.1/2.mp3', { index: 3 })), 204);
+  assert.equal(await send('POST', 'playback/queue', track('http://192.0.2.9/3.mp3')), 400);
+  assert.equal(await send('POST', 'playback/queue', { ...track('deezer:album:1'), type: 'playlist' }), 400);
+  const added = { action: 'add', title: 'So What', artist: 'Miles Davis' };
+  assert.deepEqual(changes, [{ ...added, url: 'http://192.0.2.1/1.mp3', index: 2, play: true }, { ...added, url: 'http://192.0.2.1/2.mp3', index: 3, play: false }]);
+});
