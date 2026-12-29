@@ -80,6 +80,11 @@ export class WebProduct extends EventEmitter<ProductEvents> {
     return readSources(await (await this.request('GET', 'Sources')).json());
   }
 
+  /** Has the product play a source, by its `id` in `sources`. It goes on when it was off. */
+  async choose(id: string): Promise<void> {
+    await this.request('POST', 'ActiveSources', { primaryExperience: { source: { id } } });
+  }
+
   /** Has another product play along with what this one plays, as multiroom in the app does. */
   async takeAlong(jid: string): Promise<void> {
     await this.request('POST', 'ActiveSources/primaryExperience', { listener: { jid } });
