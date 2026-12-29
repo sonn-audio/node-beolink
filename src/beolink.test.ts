@@ -75,13 +75,14 @@ async function house() {
   await beolink.start();
 
   /** Invites a room and plays to it, as the BeoSound Core does. */
+  // What comes twice has the same moment.
+  const begin = process.hrtime.bigint();
   const play = async (jid: string, level: number, sampleRate = 44_100) => {
     const socket = connect(beolink.ports.xmpp, ADDRESS);
     await once(socket, 'connect');
     const connection = new Connection(socket, { local: LEADER, remote: jid });
     const audio = createSocket('udp4');
     let sequence = 0;
-    const begin = process.hrtime.bigint();
     const send = (early = 2_000_000_000n, lost = 0) => {
       sequence += lost;
       const packet = Buffer.alloc(32 + 4248);

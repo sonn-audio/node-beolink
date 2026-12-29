@@ -95,6 +95,26 @@ test('missing packets are counted past the turn of the counter, late ones droppe
   assert.deepEqual([asked.length, got], [3, [[100, 90]]]);
 });
 
+test('a leader that counts from the start again is followed at once, what is late is not', () => {
+  const got: number[] = [];
+  const order = new FpsOrder(({ sequence }) => got.push(sequence), () => undefined);
+  const push = (sequence: number, at: number) => order.push(sequence, { sequence, presentationTime: BigInt(at) * 7_000_000n, position: 0n, pcm: Buffer.alloc(4) });
+  push(7000, 100);
+  push(7001, 101);
+  push(6990, 90);
+  // Another station, after a while.
+  push(0, 500);
+  push(1, 501);
+  push(7001, 101);
+  push(2, 502);
+  assert.deepEqual(got.splice(0), [7000, 7001, 0, 1, 7001, 2]);
+  // Also when it starts at the number it was at.
+  push(2, 900);
+  push(2, 900);
+  push(3, 901);
+  assert.deepEqual(got, [2, 3]);
+});
+
 test('the shared configuration is read, with the revision of what is gone and of the list itself', () => {
   const product = { name: 'Eet & leef', serial: '12345678' };
   const entry = registrationRequest('Insert', { product, revision: 7, renderDelayMs: 40 });

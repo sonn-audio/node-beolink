@@ -94,12 +94,17 @@ export function parseAgain(data: Buffer): number[] | null {
 /** How long the packets after a missing one wait for it. They come much further ahead of their time. */
 const AGAIN_WAIT = 50;
 
+/** In nanoseconds, about the length of a packet. A packet that comes twice has the same moment. */
+const ANEW = 10_000_000n;
+
 /**
  * Puts the packets of one stream in order. What is missing is asked for again and waited for; what is double or too
  * late is dropped. A packet without audio is given as null: it only takes a number.
  */
 export class FpsOrder {
   private last: number | null = null;
+  /** The moment of the last one that was delivered. */
+  private at: bigint | null = null;
   private readonly held = new Map<number, { packet: FpsPacket | null; until: number }>();
   private timer: NodeJS.Timeout | null = null;
 
@@ -115,6 +120,11 @@ export class FpsOrder {
 
   push(sequence: number, packet: FpsPacket | null): void {
     this.last ??= (sequence - 1) & 0xffff;
+    // A leader counts from the start again with other music, such as another station. What is late has an earlier moment.
+    if (packet && this.at !== null && packet.presentationTime > this.at + ANEW && (this.step(sequence) === 0 || this.step(sequence) > 0x7fff)) {
+      this.stop();
+      this.last = (sequence - 1) & 0xffff;
+    }
     const step = this.step(sequence);
     if (step === 0 || step > 0x7fff || this.held.has(sequence)) return;
     const furthest = Math.max(0, ...[...this.held.keys()].map((held) => this.step(held)));
@@ -148,7 +158,9 @@ export class FpsOrder {
       }
       this.held.delete(next);
       this.last = next;
-      if (packet) this.deliver(packet, missing);
+      if (!packet) continue;
+      this.at = packet.presentationTime;
+      this.deliver(packet, missing);
     }
   }
 }
