@@ -96,6 +96,18 @@ export interface AppQueue {
 /** What the app wants done to the queue. `before` is null for the end. */
 export type AppQueueChange = { action: 'play' | 'remove'; id: string } | { action: 'move'; id: string; before: string | null } | { action: 'clear' };
 
+/** A pair of speakers on the USB socket. The app knows `Beolab 50` and `Beolab 90`, written like that. */
+export interface UsbSpeakers {
+  type: string;
+  /** Of the speaker itself: with it the app leads to the settings of the pair, when it knows it. */
+  serial: string;
+  /**
+   * Whether they were set up in the app. Until then it offers to, which takes the pair out of the list of products and
+   * puts it under this one. Told by `speakers`.
+   */
+  linked?: boolean;
+}
+
 interface AppProductEvents {
   /** A source was chosen in the app. */
   source: [string];
@@ -115,6 +127,8 @@ interface AppProductEvents {
   /** A disc was chosen in the app, of the source with this id. Only for a `ConnectCore`. */
   disc: [source: string, disc: number];
   /** The app asked for something there is no answer to. */
+  /** The speakers on USB were set up in the app. Only of a `ConnectCore`. */
+  speakers: [UsbSpeakers];
   unhandled: [{ method: string; path: string }];
 }
 

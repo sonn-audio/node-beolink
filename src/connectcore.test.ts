@@ -258,18 +258,28 @@ test('a port that is taken ends the start, and leaves nothing open', async (t) =
 });
 
 test('speakers on the USB socket are there with a side each, and lead to the pair itself', async (t) => {
-  const { get } = await core(t, { speakers: { type: 'Beolab 50', serial: '90000060' } });
+  const { product, get, send } = await core(t, { speakers: { type: 'Beolab 50', serial: '90000060' } });
   const { items } = await get('output/speakers');
   assert.deepEqual(items.map(({ id, type, outputType, status, serialNumber }: Json) => [id, type, outputType, status, serialNumber]), [
     ['usb_speaker_90000060_0', 'Beolab 50', 'usb', 'online', '90000060'],
-    ['usb_speaker_90000060_1', 'Beolab 50', 'usb', 'online', ''],
+    ['usb_speaker_2_1', 'Beolab 50', 'usb', 'online', ''],
   ]);
   assert.ok(items.every(({ isConfigurable }: Json) => isConfigurable === false), 'the picture of the product stays');
 
   const active = await get('sound/speakergroup/active');
   assert.deepEqual(items[0].speakerGroups, [active['id']]);
-  const group = await get(`sound/speakergroup/${active['id']}`);
-  assert.deepEqual(group['items'].map(({ id, role }: Json) => [id, role]), [['usb_speaker_90000060_0', 'LeftFront'], ['usb_speaker_90000060_1', 'RightFront']]);
+  const page = `sound/speakergroup/${active['id']}`;
+  const roles = async () => (await get(page))['items'].map(({ id, role }: Json) => [id, role]);
+  assert.deepEqual(await roles(), [['usb_speaker_90000060_0', 'None'], ['usb_speaker_2_1', 'None']], 'the app offers to set them up');
+
+  const told: unknown[] = [];
+  product.on('speakers', (speakers) => told.push(speakers));
+  assert.equal(await send('PUT', page, { items: [{ id: 'usb_speaker_90000060_0', role: 'None' }] }), 202);
+  assert.equal(told.length, 0);
+  assert.equal(await send('PUT', page, { items: [{ id: 'usb_speaker_90000060_0', role: 'LeftFront' }] }), 202);
+  assert.equal(await send('PUT', page, { items: [{ id: 'usb_speaker_90000060_0', role: 'LeftFront' }] }), 202);
+  assert.deepEqual(told, [{ type: 'Beolab 50', serial: '90000060', linked: true }]);
+  assert.deepEqual(await roles(), [['usb_speaker_90000060_0', 'LeftFront'], ['usb_speaker_2_1', 'RightFront']]);
 });
 
 test('without speakers there is no page about them', async (t) => {

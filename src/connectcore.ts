@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import { WebSocketServer } from 'ws';
-import { AppProduct, asRecord, borrowedId, listen, shut, type AppCommand, type AppModel, type AppProductOptions, type AppSource, type AppState, type Reply } from './appproduct.js';
+import { AppProduct, asRecord, borrowedId, listen, shut, type AppCommand, type AppModel, type AppProductOptions, type AppSource, type AppState, type Reply, type UsbSpeakers } from './appproduct.js';
 
 /** The app looks for a CD changer at this item number alone, whatever the type. */
 const CONNECT_CORE: AppModel = { type: '3058', item: '1454530', code: 'EZ4', host: 'Beoconnect-Core', family: 'mozart', software: '1.9.0.30523' };
@@ -19,13 +19,6 @@ const INPUT = 'lineIn://';
 
 const STATES: Record<AppState, string> = { play: 'started', pause: 'paused', stop: 'idle' };
 const COMMANDS = new Map<string, AppCommand>([['play', 'play'], ['pause', 'pause'], ['stop', 'stop'], ['skip', 'next'], ['prev', 'previous']]);
-
-/** A pair of speakers on the USB socket. The app knows `Beolab 50` and `Beolab 90`, written like that. */
-export interface UsbSpeakers {
-  type: string;
-  /** Of the speaker itself: with it the app leads to the settings of the pair, when it knows it. */
-  serial: string;
-}
 
 export interface ConnectCoreOptions extends AppProductOptions {
   speakers?: UsbSpeakers;
@@ -53,7 +46,7 @@ export class ConnectCore extends AppProduct {
   private news: WebSocketServer | null = null;
   private beat: NodeJS.Timeout | null = null;
   private readonly ports: { api: number; news: number };
-  private readonly speakers: UsbSpeakers | undefined;
+  private speakers: UsbSpeakers | undefined;
   private awake = false;
   /** The app gives the changer a name of its own, and does so again as long as it is not kept. */
   private changerName = 'Classics Adapter';
@@ -362,7 +355,7 @@ export class ConnectCore extends AppProduct {
       case 'sound/speakergroup/active':
         return this.speakers && SPEAKER_GROUP;
       case `sound/speakergroup/${SPEAKER_GROUP.id}`:
-        return this.speakers && { ...SPEAKER_GROUP, items: this.pair(this.speakers).map(({ id, type }, index) => ({ id, type, friendlyName: '', role: ROLES[index], distance: 0, gain: 0, redirectionLevel: 0, selectedOutput: id })) };
+        return this.speakers && { ...SPEAKER_GROUP, items: this.pair(this.speakers).map(({ id, type }, index) => ({ id, type, friendlyName: '', role: this.speakers?.linked ? ROLES[index] : NO_ROLE, distance: 0, gain: 0, redirectionLevel: 0, selectedOutput: id })) };
       case 'beolink/self':
         return { jid: this.jid, friendlyName: this.options.name };
       case 'beolink/listeners':
@@ -409,6 +402,14 @@ export class ConnectCore extends AppProduct {
       return [200, {}];
     }
     if (page.startsWith('beolink/')) return this.group(page);
+    if (this.speakers && page === `sound/speakergroup/${SPEAKER_GROUP.id}`) {
+      const items = Array.isArray(sent['items']) ? sent['items'].map(asRecord) : [];
+      if (!this.speakers.linked && items.some(({ role }) => typeof role === 'string' && role !== NO_ROLE)) {
+        this.speakers = { ...this.speakers, linked: true };
+        this.emit('speakers', this.speakers);
+      }
+      return [202, {}];
+    }
 
     if (page.startsWith('remote/')) {
       const name = sent['label'];
@@ -462,10 +463,13 @@ export class ConnectCore extends AppProduct {
     return true;
   }
 
-  /** The left and the right one. The app takes the serial number from the third part of the id, and the side from the last. */
+  /**
+   * The left and the right one. The app takes the serial number from the third part of the id, and the side from the
+   * last. A part that is too short for one leaves the pair from being linked twice.
+   */
   private pair({ type, serial }: UsbSpeakers): { id: string; type: string }[] {
     return ROLES.map((_, index) => ({
-      id: `usb_speaker_${serial}_${index}`,
+      id: `usb_speaker_${index ? 2 : serial}_${index}`,
       type,
       typeId: type,
       friendlyName: type,
@@ -513,8 +517,9 @@ export class ConnectCore extends AppProduct {
   }
 }
 
-/** Speakers without a role are ones the app still wants to set up. */
 const ROLES = ['LeftFront', 'RightFront'];
+/** Speakers with this one are what the app wants to set up. */
+const NO_ROLE = 'None';
 const SPEAKER_GROUP = { id: guid('speakers'), friendlyName: 'Stereo', isDeleteable: false };
 
 /** What is the same for every room. */
