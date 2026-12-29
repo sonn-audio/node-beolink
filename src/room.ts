@@ -6,6 +6,7 @@ import { FPS_FORMAT, FpsSequence, rateOf, type FpsPacket } from './fps.js';
 import { Playback, type PlaybackOptions } from './playback.js';
 import { hostOf, jidOf, type Product } from './product.js';
 import { CONFIGURATION_REQUEST, parseConfiguration, registrationRequest } from './registration.js';
+import { SignalMeter, type Signal } from './signal.js';
 import { entriesOf, entryOf, type Source, type SourceEntry } from './source.js';
 import { escapeXml, textOf, unescapeXml } from './xml.js';
 
@@ -62,6 +63,8 @@ export interface Choice {
 interface RoomEvents {
   session: [Session];
   audio: [AudioChunk];
+  /** Whether something sounds, for a room with a `signal`. At the first audio, and whenever it changes. */
+  signal: [boolean];
   /** `dismissed` when someone took the room out, at the product or in the app, while the product plays on. */
   end: [{ dismissed: boolean }];
   /** The leader turned us away. */
@@ -86,6 +89,7 @@ interface Current extends Session {
   listed: boolean;
   /** Audio can come in before the leader has confirmed the session. */
   early: AudioChunk[];
+  meter: SignalMeter | null;
 }
 
 export interface RoomOptions {
@@ -112,6 +116,8 @@ export class Room extends EventEmitter<RoomEvents> {
   readonly jid: string;
   /** What we answer when a product asks for our volume. */
   volume: Volume = { level: 0, muted: false };
+  /** For a source that is there without a sound too, such as a turntable: audio then only comes while something sounds. Read when a session begins. */
+  signal: Signal | null = null;
   private current: Current | null = null;
   private readonly playbacks = new Set<Playback>();
   private sources: SourceEntry[];
@@ -332,8 +338,12 @@ export class Room extends EventEmitter<RoomEvents> {
   }
 
   private hand(current: Current, chunk: AudioChunk): void {
-    if (current.id) this.emit('audio', chunk);
-    else if (current.early.length < 200) current.early.push(chunk);
+    if (!current.id) {
+      if (current.early.length < 200) current.early.push(chunk);
+      return;
+    }
+    current.meter?.hear(chunk.pcm, chunk.playAt);
+    if (current.meter?.present !== false) this.emit('audio', chunk);
   }
 
   /**
@@ -437,7 +447,8 @@ export class Room extends EventEmitter<RoomEvents> {
     try {
       await Promise.all([this.leave(), this.stopPlaying()]);
       const connection = invited && leader === invited.remote ? invited : await this.link.connect(leader, this.jid);
-      mine = { leader, source, connection, address: connection.address, id: null, sequence: new FpsSequence(), sampleRate: null, first: [], last: null, listed: false, early: [] };
+      mine = { leader, source, connection, address: connection.address, id: null, sequence: new FpsSequence(), sampleRate: null, first: [], last: null, listed: false, early: [], meter: null };
+      if (this.signal) mine.meter = new SignalMeter(this.signal, (present) => this.current === mine && this.emit('signal', present));
       this.current = mine;
       await connection.request(
         'set',
@@ -447,7 +458,7 @@ export class Room extends EventEmitter<RoomEvents> {
       if (this.current !== mine) return;
       mine.id = id;
       this.emit('session', { leader, address: mine.address, source });
-      for (const chunk of mine.early.splice(0)) this.emit('audio', chunk);
+      for (const chunk of mine.early.splice(0)) this.hand(mine, chunk);
     } catch (error) {
       if (mine && this.current !== mine) return;
       this.current = null;

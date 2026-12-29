@@ -148,6 +148,23 @@ test('a room is refused until it is registered, then gets the audio, and is refu
   await close();
 });
 
+test('a room with a signal gives no audio while nothing sounds', async () => {
+  const { beolink, play, close } = await house();
+  const room = beolink.addRoom({ name: 'Woonkamer', serial: '90000001' });
+  room.signal = { thresholdDb: -45, holdMs: 100 };
+  const leader = await play(room.jid, 100);
+  let heard = 0;
+  room.on('audio', () => heard++);
+  await room.register();
+  leader.invite();
+  await once(room, 'session');
+  leader.send();
+  const [present] = await once(room, 'signal');
+  assert.deepEqual([present, heard], [false, 0]);
+  leader.close();
+  await close();
+});
+
 test('two rooms on one address share what the leader sends, and one can go on without the other', async () => {
   const { beolink, play, close } = await house();
   const rooms = ['90000001', '90000002'].map((serial) => beolink.addRoom({ name: serial, serial }));

@@ -3,6 +3,7 @@ export type { AudioChunk, Choice, Room, RoomOptions, Session, Volume } from './r
 export type { Playback, PlaybackCommand, PlaybackOptions, Station, Track } from './playback.js';
 export { WebProduct, type ProductCommand } from './webproduct.js';
 export type { PlayState, ProductNews, ProductSource } from './news.js';
+export type { Signal } from './signal.js';
 export type { Source, SourceKind } from './source.js';
 export type { Product } from './product.js';
 export { jidOf } from './product.js';

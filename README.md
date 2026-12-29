@@ -28,6 +28,13 @@ room.on('end', ({ dismissed }) => {}); // dismissed: someone took the room out, 
 - `presentationTime` is the same moment on the clock of the products.
 - `missing` is the number of packets lost right before this one.
 
+A turntable on a line input is there without a sound too. With a `signal` the audio comes only while something sounds:
+
+```ts
+room.signal = { thresholdDb: -45, holdMs: 2000 }; // before the session begins
+room.on('signal', (present) => {});
+```
+
 A room can also listen along without being invited. The product plays on:
 
 ```ts
