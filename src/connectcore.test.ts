@@ -155,7 +155,8 @@ test('the title of a disc has no other digits than its number', async (t) => {
   assert.equal(await title({ title: 'BeoSound 9000', disc: 5 }), 'CD 5');
   assert.equal(await title({ title: 'Track 12', disc: 5, number: 12 }), 'CD 5');
   assert.equal(await title({ title: 'Variatio 12 a 1 Clav.', disc: 5, number: 12 }), 'CD 5 · Variatio a Clav.');
-  assert.equal(await title({ title: 'x', disc: 9 }), 'CD 1');
+  assert.equal(await title({ title: 'So What', disc: 4 }), 'CD 4 · So What');
+  assert.equal(await title({ title: '', disc: 9 }), 'CD 1');
   const { metadata, source } = await get('playback/state');
   assert.deepEqual([metadata.source, source.type.value, source.id], ['classicsAdapter', 'classicsAdapter', 'classicsAdapter://CD/1']);
 });
@@ -248,6 +249,8 @@ test('a port that is taken ends the start, and leaves nothing open', async (t) =
   const [older, newsPort] = [await free(), await free()];
   const second = new ConnectCore({ name: 'Keuken', serial: '90000002', address: '127.0.0.1', port: older, apiPort, newsPort, publisher });
   await assert.rejects(second.start(), { code: 'EADDRINUSE' });
+  await assert.rejects(ConnectCore.fits('127.0.0.1', [older, apiPort]), { code: 'EADDRINUSE' });
+  await ConnectCore.fits('127.0.0.1', [older, newsPort]);
   const third = new ConnectCore({ name: 'Keuken', serial: '90000002', address: '127.0.0.1', port, apiPort: older, newsPort, publisher });
   await assert.rejects(third.start(), { code: 'EADDRINUSE' });
   await assert.rejects(fetch(`http://127.0.0.1:${older}/`));

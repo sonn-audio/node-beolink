@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import type { Server } from 'node:http';
+import { createServer, type Server } from 'node:http';
 import { WebSocketServer } from 'ws';
 import { AppProduct, asRecord, borrowedId, listen, shut, type AppCommand, type AppModel, type AppProductOptions, type AppSource, type AppState, type Reply } from './appproduct.js';
 
@@ -59,16 +59,21 @@ export class ConnectCore extends AppProduct {
     this.services.push({ name, type: '_bangolufsen._tcp', host: this.host, port: this.ports.api, text: { tn, in: item, sn: serial, fn: name, fv, wa: this.mac } });
   }
 
+  /** Rejects when this process cannot have the two ports the app asks, so a room can be another product instead. */
+  static async fits(address: string, ports: number[] = [API_PORT, NEWS_PORT]): Promise<void> {
+    for (const port of ports) {
+      const server = createServer();
+      await take(server, port, address);
+      await shut(server);
+    }
+  }
+
   override async start(): Promise<void> {
     if (this.api) return;
     const { address } = this.options;
     const api = (this.api = this.webServer());
     try {
-      await listen(api, this.ports.api, address).catch((error: NodeJS.ErrnoException) => {
-        // macOS lets anyone have a port this low, but only on all addresses at once.
-        if (error.code !== 'EACCES' || process.platform !== 'darwin') throw error;
-        return listen(api, this.ports.api, '0.0.0.0');
-      });
+      await take(api, this.ports.api, address);
       await this.listenForNews(address);
       await super.start();
     } catch (error) {
@@ -227,7 +232,7 @@ export class ConnectCore extends AppProduct {
     const discs = this.playsDisc();
     // From the title the app takes every digit for the number of the disc, and falls over one it does not know.
     const bare = track?.title.replace(/\d+/g, '').replace(/\s+/g, ' ').trim();
-    const title = discs ? (track?.number === undefined || !bare || /^(track|cd)$/i.test(bare) ? `CD ${this.disc()}` : `CD ${this.disc()} · ${bare}`) : (track?.title ?? '');
+    const title = discs ? (!bare || track?.title === this.source?.name || /^(track|cd)$/i.test(bare) ? `CD ${this.disc()}` : `CD ${this.disc()} · ${bare}`) : (track?.title ?? '');
     return {
       // The app sees by this that there is another track.
       id: now ? parseInt(hash(JSON.stringify([now.uri, title, track])).slice(0, 7), 16) : 0,
@@ -495,6 +500,13 @@ const FIXED: Record<string, object> = {
   'proximity/settings': { disabled: true },
   'speakerlink/role': { role: 'none', desired: 'none', channel: 'all', primary: '' },
 };
+
+const take = (server: Server, port: number, address: string): Promise<void> =>
+  listen(server, port, address).catch((error: NodeJS.ErrnoException) => {
+    // macOS lets anyone have a port this low, but only on all addresses at once.
+    if (error.code !== 'EACCES' || process.platform !== 'darwin') throw error;
+    return listen(server, port, '0.0.0.0');
+  });
 
 const line = ([eventType, eventData]: Event): string => JSON.stringify({ eventType, eventData });
 

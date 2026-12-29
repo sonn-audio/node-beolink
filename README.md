@@ -188,7 +188,7 @@ await living.start();
 living.setPlaying({ source: 'bs9000', state: 'play', kind: 'linein', track: { title: 'BeoSound 9000', disc: 5, number: 3 }, position: 0 });
 ```
 
-The app asks everything of such a product on port 80 and 9339, whatever is announced. So there can be one on an address, `start` fails when one of those ports is taken, and the process has to be allowed to open port 80. On macOS it then listens on all addresses.
+The app asks everything of such a product on port 80 and 9339, whatever is announced. So there can be one on an address, `start` fails when one of those ports is taken (`ConnectCore.fits(address)` tells beforehand), and the process has to be allowed to open port 80. On macOS it then listens on all addresses.
 
 Give every room a serial number and a port of its own, and keep them: the app did not add a room that took over the number and the port of an earlier one. Stop the publisher after the last room.
 
@@ -205,7 +205,7 @@ Give every room a serial number and a port of its own, and keep them: the app di
 | Several rooms on one address | works; a leader sends one stream to an address, and names only one of the rooms there as listener |
 | Mozart products (Beosound Level, Balance, ...) as leader | not tried; expected to use this same transport for older listeners |
 | A room in the B&O app | adding, several rooms on one address, choosing a source, play and stop work with version 7.10 of the app; skipping, volume and what plays are not seen there yet |
-| A room with a CD changer | the menu and choosing a disc were seen to work in the app with a trial version; the class itself only in the tests |
+| A room with a CD changer | adding it, its menu and choosing the changer work in the app, with the other half of the product on a port of its own; choosing a disc was seen with a trial version |
 | Networks without a product that keeps the configuration | not known |
 
 The rooms of a `Beolink` do not show up in the B&O app; that is what an `AppProduct` is for.
