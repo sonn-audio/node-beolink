@@ -43,6 +43,8 @@ export class Connection extends EventEmitter<ConnectionEvents> {
   private readonly decoder = new StringDecoder('utf8');
   private readonly waiting = new Map<string, { resolve: (body: string) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }>();
   private sentOpening = false;
+  /** Whether it is known which room this is for. */
+  private met = false;
 
   constructor(
     private readonly socket: Socket,
@@ -146,20 +148,34 @@ export class Connection extends EventEmitter<ConnectionEvents> {
     for (const stanza of stanzas) this.handle(stanza);
   }
 
+  /**
+   * The products open a stream to the jid they want. Others open it to the domain, as XMPP has it, and only
+   * their first question says which of the rooms at this address it is for.
+   */
+  private meet(head: string): void {
+    if (this.met) return;
+    const to = attribute(head, 'to');
+    this.local ??= to?.includes('@') ? to : undefined;
+    if (!this.local) return;
+    this.met = true;
+    this.emit('open');
+  }
+
   private handle({ name, head, body }: Stanza): void {
     switch (name) {
       case 'stream:stream':
         this.remote ??= attribute(head, 'from');
-        this.local ??= attribute(head, 'to');
-        this.emit('open');
+        this.meet(head);
         return;
       case '/stream:stream':
         this.end();
         return;
       case 'message':
+        this.meet(head);
         this.emit('notification', body);
         return;
       case 'iq': {
+        this.meet(head);
         const id = attribute(head, 'id') ?? '';
         const type = attribute(head, 'type') ?? '';
         if (type === 'result' || type === 'error') {

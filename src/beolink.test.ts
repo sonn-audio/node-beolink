@@ -322,6 +322,35 @@ test('a product that called us is asked on its own connection', async () => {
   await close();
 });
 
+test('a stream opened to the domain finds its room with the first question', { timeout: 6000 }, async () => {
+  const { beolink, close } = await house();
+  const room = beolink.addRoom({ name: 'Woonkamer', serial: '90000001' });
+  beolink.addRoom({ name: 'Keuken', serial: '90000002' });
+  const open = async (to: string) => {
+    const socket = connect(beolink.ports.xmpp, ADDRESS);
+    await once(socket, 'connect');
+    let got = '';
+    socket.on('data', (data) => (got += data));
+    socket.write(`<stream:stream to="products.bang-olufsen.com" from="${LEADER}" xmlns="jabber:client" xmlns:stream="http://etherx.jabber.org/streams" version="1.0">`);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(socket.destroyed, false);
+    assert.equal(got, '');
+    socket.write(`<iq id="7" to="${to}" from="${LEADER}" type="set"><ConnectRequest xmlns="beocore.player.1"><uniqueSourceId><source>CD</source><jid>${LEADER}</jid></uniqueSourceId></ConnectRequest></iq>`);
+    return { socket, got: () => got };
+  };
+
+  const { socket, got } = await open(room.jid);
+  while (!got().includes('<connected>1</connected>')) await once(socket, 'data');
+  assert.ok(got().startsWith('<stream:stream'));
+  assert.ok(got().includes(`from="${room.jid}"`));
+  socket.destroy();
+
+  const stranger = await open('3051.1293042.90000099@products.bang-olufsen.com');
+  await once(stranger.socket, 'close');
+  assert.equal(stranger.got(), '');
+  await close();
+});
+
 test('an answer counts on whichever connection with the product it comes in', { timeout: 6000 }, async () => {
   const { beolink, close } = await house();
   const room = beolink.addRoom({ name: 'Zolder', serial: '90000006' });
