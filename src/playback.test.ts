@@ -238,7 +238,9 @@ test('the products hear what plays, once for a track, and how far it is, once fo
   await settle();
   assert.deepEqual(heard.map((body) => /<type>([A-Z_]+)</.exec(body)![1]), ['PROGRESS_INFORMATION', 'NOW_PLAYING_STORED_MUSIC', 'PROGRESS_INFORMATION']);
   assert.match(heard[1]!, /<url>http:\/\/x\/y\.png\?a=1&amp;b=2<\/url><size>large<\/size><mediatype>image\/png</);
-  assert.doesNotMatch(heard[1]! + heard[2]!, /uration>/);
+  // Without a duration a product would drop the track.
+  assert.match(heard[1]!, /<duration>0</);
+  assert.doesNotMatch(heard[2]!, /uration>/);
   assert.notEqual(/plid-\d+/.exec(heard[0]!)![0], /plid-\d+/.exec(heard[1]!)![0]);
   await close();
 });

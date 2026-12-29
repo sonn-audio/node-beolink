@@ -420,9 +420,10 @@ export class Playback extends EventEmitter<PlaybackEvents> {
       const data = `<name>${escapeXml(station)}</name><genre></genre><country></country><languages></languages><image>${picture}</image><liveDescription>${escapeXml(live)}</liveDescription><stationId>station-${this.item}</stationId><playQueueItemId>beoradio</playQueueItemId>`;
       return { type: 'NOW_PLAYING_NET_RADIO', data };
     }
-    const { title, artist = '', album = '', duration } = track;
+    // A BeoSound Shape drops a track without a duration, and goes on showing the one before it.
+    const { title, artist = '', album = '', duration = 0 } = track;
     const data =
-      `<name>${escapeXml(title)}</name>${duration ? `<duration>${Math.round(duration)}</duration>` : ''}<trackId>${this.item}</trackId><trackImage>${picture}</trackImage>` +
+      `<name>${escapeXml(title)}</name><duration>${Math.round(duration)}</duration><trackId>${this.item}</trackId><trackImage>${picture}</trackImage>` +
       `<artist>${escapeXml(artist)}</artist><artistImage></artistImage><album>${escapeXml(album)}</album><albumImage></albumImage><genre></genre>${this.place()}`;
     return { type: 'NOW_PLAYING_STORED_MUSIC', data };
   }
