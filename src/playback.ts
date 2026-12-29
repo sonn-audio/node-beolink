@@ -104,6 +104,7 @@ export class Playback extends EventEmitter<PlaybackEvents> {
   /** Every track is another item of the queue. */
   private item = 0;
   private seconds: number | null = null;
+  private places: ReadonlyMap<string, string> = new Map();
 
   /** @internal Made by `Room.play`. */
   constructor(
@@ -202,31 +203,33 @@ export class Playback extends EventEmitter<PlaybackEvents> {
 
   /**
    * Tells what plays and how far it is, in seconds. Call it as often as you like: the products only hear what is
-   * new, and want the position every second.
+   * new, and want the position every second. A product with a queue (`WebProduct.setQueue`) shows there what plays,
+   * when `places` has the id of it in that queue, by the name of the product.
    */
-  nowPlaying(track: Track | Station, position: number): void {
+  nowPlaying(track: Track | Station, position: number, places: ReadonlyMap<string, string> = new Map()): void {
     if (this.stopping) return;
     const before = this.track;
     const was: Partial<Track & Station> = before ?? {};
     const is: Partial<Track & Station> = track;
     const other = !before || (['title', 'artist', 'album', 'image', 'duration', 'station', 'live'] as const).some((key) => was[key] !== is[key]);
     const seconds = Math.max(0, Math.floor(position));
+    const moved = [...this.listening.keys()].filter((jid) => other || this.places.get(jid) !== places.get(jid));
+    this.places = places;
     if (other) {
       if (!before || was.title !== is.title || was.artist !== is.artist || was.station !== is.station) this.item++;
       this.track = { ...track };
-      const { type, data } = this.described(track);
-      this.notify(type, 'playing', data);
     }
-    if (!other && seconds === this.seconds) return;
+    this.notify(this.typeOf(track), 'playing', (jid) => this.described(track, jid), moved);
+    const isLater = seconds !== this.seconds;
     this.seconds = seconds;
-    this.notify('PROGRESS_INFORMATION', 'playing', this.progress());
+    this.notify('PROGRESS_INFORMATION', 'playing', (jid) => this.progress(jid), isLater ? undefined : moved);
   }
 
   /** Tells that it stands still, or goes on. It does nothing to the audio: write none, or silence. */
   setPaused(paused: boolean): void {
     if (this.stopping || paused === this.paused) return;
     this.paused = paused;
-    this.notify('PROGRESS_INFORMATION', 'playing', this.progress());
+    this.notify('PROGRESS_INFORMATION', 'playing', (jid) => this.progress(jid));
     this.tell();
   }
 
@@ -313,7 +316,7 @@ export class Playback extends EventEmitter<PlaybackEvents> {
     }
     if (!this.listening.has(jid)) return false;
     if (element === '_notification-subscribe') {
-      connection.reply(id, `<_notification-subscribe xmlns="beocore.notifications.1"><FullStatus><status>${this.status()}</status></FullStatus></_notification-subscribe>`);
+      connection.reply(id, `<_notification-subscribe xmlns="beocore.notifications.1"><FullStatus><status>${this.status(jid)}</status></FullStatus></_notification-subscribe>`);
       return true;
     }
     if (element === 'Disconnect') {
@@ -414,53 +417,59 @@ export class Playback extends EventEmitter<PlaybackEvents> {
 
   /** Tells the listeners who listens now. */
   private tell(except?: string): void {
-    this.notify('SOURCE_EXPERIENCE_CHANGED', 'source', `<primaryExperience>${this.experience()}</primaryExperience>`, except);
+    const others = [...this.listening.keys()].filter((jid) => jid !== except);
+    this.notify('SOURCE_EXPERIENCE_CHANGED', 'source', `<primaryExperience>${this.experience()}</primaryExperience>`, others);
   }
 
-  private notify(type: string, kind: string, data: string, except?: string): void {
-    const body = `<_notification xmlns="beocore.notifications.1"><NOTIFICATION><type>${type}</type><kind>${kind}</kind><data>${data}</data></NOTIFICATION></_notification>`;
-    for (const [jid, { connection }] of this.listening) if (jid !== except) connection.notify(body);
+  private notify(type: string, kind: string, data: string | ((jid: string) => string), to: Iterable<string> = this.listening.keys()): void {
+    for (const jid of to) {
+      const told = typeof data === 'string' ? data : data(jid);
+      this.listening.get(jid)?.connection.notify(`<_notification xmlns="beocore.notifications.1"><NOTIFICATION><type>${type}</type><kind>${kind}</kind><data>${told}</data></NOTIFICATION></_notification>`);
+    }
   }
 
-  private status(): string {
+  private status(listener: string): string {
     const { jid } = this.link;
-    const now = this.track && this.described(this.track);
+    const { track } = this;
     return (
       `<item><type>SOURCE</type><kind>source</kind><data><primary>${this.source.key}:${escapeXml(jid)}</primary><primaryJid>${escapeXml(jid)}</primaryJid><primaryExperience>${this.experience()}</primaryExperience></data></item>` +
-      (now ? `<item><type>${now.type}</type><kind>playing</kind><data>${now.data}</data></item>` : '') +
-      `<item><type>PROGRESS_INFORMATION</type><kind>playing</kind><data>${this.progress()}</data></item>`
+      (track ? `<item><type>${this.typeOf(track)}</type><kind>playing</kind><data>${this.described(track, listener)}</data></item>` : '') +
+      `<item><type>PROGRESS_INFORMATION</type><kind>playing</kind><data>${this.progress(listener)}</data></item>`
     );
   }
 
-  private described(track: Track | Station): { type: string; data: string } {
+  private typeOf(track: Track | Station): string {
+    return 'station' in track ? 'NOW_PLAYING_NET_RADIO' : 'NOW_PLAYING_STORED_MUSIC';
+  }
+
+  private described(track: Track | Station, listener: string): string {
     const { image } = track;
     const picture = image ? `<item><url>${escapeXml(image)}</url><size>large</size><mediatype>${/\.png(\?|$)/i.test(image) ? 'image/png' : 'image/jpg'}</mediatype></item>` : '';
     if ('station' in track) {
       const { station, live = '' } = track;
-      const data = `<name>${escapeXml(station)}</name><genre></genre><country></country><languages></languages><image>${picture}</image><liveDescription>${escapeXml(live)}</liveDescription><stationId>station-${this.item}</stationId><playQueueItemId>beoradio</playQueueItemId>`;
-      return { type: 'NOW_PLAYING_NET_RADIO', data };
+      return `<name>${escapeXml(station)}</name><genre></genre><country></country><languages></languages><image>${picture}</image><liveDescription>${escapeXml(live)}</liveDescription><stationId>station-${this.item}</stationId><playQueueItemId>beoradio</playQueueItemId>`;
     }
     // A BeoSound Shape drops a track without a duration, and the B&O app one that has 0.
     const { title, artist = '', album = '' } = track;
     const duration = track.duration || UNKNOWN_DURATION;
-    const data =
+    return (
       `<name>${escapeXml(title)}</name><duration>${Math.round(duration)}</duration><trackId>${this.item}</trackId><trackImage>${picture}</trackImage>` +
-      `<artist>${escapeXml(artist)}</artist><artistImage></artistImage><album>${escapeXml(album)}</album><albumImage></albumImage><genre></genre>${this.place()}`;
-    return { type: 'NOW_PLAYING_STORED_MUSIC', data };
+      `<artist>${escapeXml(artist)}</artist><artistImage></artistImage><album>${escapeXml(album)}</album><albumImage></albumImage><genre></genre>${this.place(listener)}`
+    );
   }
 
-  private progress(): string {
+  private progress(listener: string): string {
     const at = this.seconds ?? Math.floor(this.position / FPS_FORMAT.sampleRate);
     const { duration }: Partial<Track> = this.track ?? {};
-    return `<state>${this.state}</state><position>${at}</position>${duration ? `<totalDuration>${Math.round(duration)}</totalDuration>` : ''}<seekSupported>0</seekSupported>${this.track ? this.place() : ''}`;
+    return `<state>${this.state}</state><position>${at}</position>${duration ? `<totalDuration>${Math.round(duration)}</totalDuration>` : ''}<seekSupported>0</seekSupported>${this.track ? this.place(listener) : ''}`;
   }
 
   private get state(): string {
     return this.paused ? 'pause' : 'play';
   }
 
-  private place(): string {
-    return `<playQueueId>music</playQueueId><playQueueItemId>plid-${this.item}</playQueueItemId>`;
+  private place(listener: string): string {
+    return `<playQueueId>music</playQueueId><playQueueItemId>${escapeXml(this.places.get(listener) ?? `plid-${this.item}`)}</playQueueItemId>`;
   }
 
   private experience(): string {

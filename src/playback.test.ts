@@ -243,6 +243,12 @@ test('the products hear what plays, once for a track, and how far it is, once fo
   assert.match(heard[1]!, /<duration>1</);
   assert.doesNotMatch(heard[2]!, /uration>/);
   assert.notEqual(/plid-\d+/.exec(heard[0]!)![0], /plid-\d+/.exec(heard[1]!)![0]);
+  // A product with a queue hears where in it this is, once.
+  heard.length = 0;
+  const places = new Map([[FIRST, 'plid-180'], [SECOND, 'plid-7']]);
+  for (let i = 0; i < 2; i++) playback.nowPlaying({ title: 'News', image: 'http://x/y.png?a=1&b=2' }, 0, places);
+  await settle();
+  assert.deepEqual(heard.map((body) => /plid-\d+/.exec(body)![0]), ['plid-180', 'plid-180']);
   await close();
 });
 

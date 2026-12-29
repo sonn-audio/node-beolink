@@ -118,6 +118,46 @@ test('a product is followed, over a lost connection, and does what it is asked',
   assert.equal(heard.length, 2);
 });
 
+test('a queue goes in by parts, and is only taken out while it is still ours', async (t) => {
+  const asked: string[] = [];
+  const queue: string[] = [];
+  const put: unknown[] = [];
+  let next = 0;
+  const web = createServer((request, response) => {
+    let body = '';
+    request.on('data', (data) => (body += data));
+    request.on('end', () => {
+      const { playQueueItem = [] } = body ? (JSON.parse(body) as { playQueueItem?: unknown[] }) : {};
+      asked.push(`${request.method} ${playQueueItem.length}`);
+      put.push(...playQueueItem);
+      if (request.method === 'DELETE') queue.length = 0;
+      const added = playQueueItem.map(() => `plid-${++next}`);
+      queue.push(...added);
+      response.end(JSON.stringify({ playQueue: { playQueueItem: (request.method === 'GET' ? queue : added).map((id) => ({ id })) } }));
+    });
+  }).listen(0, '127.0.0.1');
+  await once(web, 'listening');
+  t.after(() => {
+    web.close();
+    web.closeAllConnections();
+  });
+  const product = new WebProduct(`127.0.0.1:${(web.address() as AddressInfo).port}`);
+  const first = { url: 'http://x/0.mp3', title: 'So What', artist: 'Miles Davis', image: 'http://x/0.jpg', duration: 561.6 };
+  const ids = await product.setQueue([first, ...Array.from({ length: 29 }, (_, i) => ({ url: `http://x/${i + 1}.mp3`, title: `${i}` }))]);
+  assert.deepEqual([ids.length, ids[0], ids[29]], [30, 'plid-1', 'plid-30']);
+  assert.deepEqual(asked, ['DELETE 0', 'POST 25', 'POST 5']);
+  assert.deepEqual(put[0], {
+    behaviour: 'planned',
+    track: { id: 'http://x/0.mp3', name: 'So What', artist: [{ id: 'Miles Davis', name: 'Miles Davis', nameNormalized: 'miles davis', image: [], dlna: { id: 'Miles Davis' } }], trackNumber: 0, duration: 562, dlna: { id: 'http://x/0.mp3', url: 'http://x/0.mp3' }, image: [{ url: 'http://x/0.jpg', size: 'large', mediatype: 'image/jpg' }] },
+  });
+  asked.length = 0;
+  await product.clearQueue(['plid-99']);
+  assert.deepEqual(asked, ['GET 0'], 'somebody else has filled it since');
+  await product.clearQueue(ids);
+  await product.clearQueue();
+  assert.deepEqual(asked, ['GET 0', 'GET 0', 'DELETE 0', 'DELETE 0']);
+});
+
 test('an address can be a host, a host with a port or a URL', () => {
   assert.equal(new WebProduct('192.0.2.1').origin, ORIGIN);
   assert.equal(new WebProduct('192.0.2.1:81').origin, 'http://192.0.2.1:81');

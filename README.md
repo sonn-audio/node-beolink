@@ -132,6 +132,17 @@ await shape.stepLevel(-2);
 await shape.takeAlong('3051.1293042.12345678@products.bang-olufsen.com'); // that one plays along
 ```
 
+The app shows the queue of the product itself. `setQueue` puts tracks in it, in place of what is there, and tells the ids they got; give the id of what plays along with `nowPlaying`, so it is marked:
+
+```ts
+const [id] = await shape.setQueue([{ url: 'http://192.168.1.10:7090/queue/1.mp3', title: 'So What', artist: 'Miles Davis' }]);
+playback.nowPlaying({ title: 'So What', artist: 'Miles Davis' }, 12, new Map([[jid, id]]));
+
+await shape.clearQueue([id]); // only when it is still in there
+```
+
+A product where such a track is chosen leaves the playback and asks for the `url`. Leave that request open without an answer, play the track, and `invite` the product again. Answer every address: a product goes through a queue it cannot play without end.
+
 `news` is one of `source`, `listeners` (who play along), `track`, `station`, `progress`, `ended` and `volume`. The address can also be a function, for a product that gets another one. BeoLink itself only tells the volume when it is asked, so to follow it you need this.
 
 ## A room in the B&O app

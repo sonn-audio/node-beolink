@@ -5,6 +5,9 @@ const PORT = 8080;
 const TIMEOUT = 5000;
 const RETRY_LEAST = 1000;
 const RETRY_MOST = 15_000;
+/** The app itself fills a queue in parts, with a breath in between. */
+const QUEUE_PART = 25;
+const QUEUE_BREATH = 100;
 /** A connection that is this long silent has gone without a word. */
 const SILENCE = 90_000;
 
@@ -22,6 +25,17 @@ const COMMANDS = {
 } as const;
 
 export type ProductCommand = keyof typeof COMMANDS;
+
+/** Something in the queue of a product, which fetches it from `url` itself when it is chosen there. */
+export interface QueueTrack {
+  url: string;
+  title: string;
+  artist?: string;
+  /** Address of a picture. */
+  image?: string;
+  /** In seconds. */
+  duration?: number;
+}
 
 interface ProductEvents {
   /** What plays, how far it is, and how loud. After `start` it begins with how things are now. */
@@ -95,6 +109,35 @@ export class WebProduct extends EventEmitter<ProductEvents> {
     await this.request('DELETE', 'ActiveSources/primaryExperience');
   }
 
+  /**
+   * Puts these in the queue of the product, in place of what is there, and gives the id each of them got. What it
+   * plays from elsewhere goes on. A product goes through its queue without end when nothing answers at the addresses.
+   */
+  async setQueue(tracks: QueueTrack[]): Promise<string[]> {
+    await this.request('DELETE', 'PlayQueue/');
+    const ids: string[] = [];
+    for (let at = 0; at < tracks.length; at += QUEUE_PART) {
+      if (at) await new Promise((resolve) => setTimeout(resolve, QUEUE_BREATH));
+      const part = tracks.slice(at, at + QUEUE_PART);
+      const response = await this.request('POST', 'PlayQueue/', { playQueueItem: part.map(queueItem) }, true);
+      const { playQueue } = (await response.json()) as { playQueue?: { playQueueItem?: Array<{ id?: unknown }> } };
+      const given = (playQueue?.playQueueItem ?? []).map(({ id }) => String(id ?? ''));
+      if (given.length !== part.length || given.includes('')) throw new Error('the product did not take the queue');
+      ids.push(...given);
+    }
+    return ids;
+  }
+
+  /** Empties the queue of the product. With `ids`, only when something of those is still in it. */
+  async clearQueue(ids?: Iterable<string>): Promise<void> {
+    if (ids) {
+      const { playQueue } = (await (await this.request('GET', 'PlayQueue/?offset=-100&count=200')).json()) as { playQueue?: { playQueueItem?: Array<{ id?: string }> } };
+      const ours = new Set(ids);
+      if (!playQueue?.playQueueItem?.some(({ id }) => id !== undefined && ours.has(id))) return;
+    }
+    await this.request('DELETE', 'PlayQueue/');
+  }
+
   /** Within the scale of the product. Of levels that follow each other quickly only the last is sure to be sent. */
   async setLevel(level: number): Promise<void> {
     if (this.maximum === null) await this.readLevel();
@@ -135,7 +178,7 @@ export class WebProduct extends EventEmitter<ProductEvents> {
     return news.level;
   }
 
-  private async request(method: string, path: string, body?: object): Promise<Response> {
+  private async request(method: string, path: string, body?: object, isRead = method === 'GET'): Promise<Response> {
     const response = await fetch(`${this.origin}/BeoZone/Zone/${path}`, {
       method,
       ...(body ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}),
@@ -143,7 +186,7 @@ export class WebProduct extends EventEmitter<ProductEvents> {
     });
     if (!response.ok) throw new Error(`http ${response.status}`);
     // Read to the end, so the connection can be used again.
-    if (method !== 'GET') await response.arrayBuffer();
+    if (!isRead) await response.arrayBuffer();
     return response;
   }
 
@@ -200,4 +243,21 @@ export class WebProduct extends EventEmitter<ProductEvents> {
     }
     this.emit('news', news);
   }
+}
+
+/** As the app puts in what it finds on a media server. */
+function queueItem({ url, title, artist, image, duration = 0 }: QueueTrack): object {
+  return {
+    behaviour: 'planned',
+    track: {
+      id: url,
+      name: title,
+      // Refused without `dlna`.
+      artist: artist ? [{ id: artist, name: artist, nameNormalized: artist.toLowerCase(), image: [], dlna: { id: artist } }] : [],
+      trackNumber: 0,
+      duration: Math.round(duration),
+      dlna: { id: url, url },
+      image: image ? [{ url: image, size: 'large', mediatype: 'image/jpg' }] : [],
+    },
+  };
 }
