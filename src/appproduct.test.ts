@@ -133,7 +133,7 @@ test('what plays is followed and controlled as on any product', async (t) => {
   assert.equal((source!['source'] as { name: string }).name, 'Platenspeler');
   assert.equal(source!['state'], 'play');
   assert.equal((await heard('track'))!['title'], 'So What');
-  product.setPlaying({ source: null, state: 'play', track: { title: 'NPO Radio 1' } });
+  product.setPlaying({ source: null, state: 'play', kind: 'radio', track: { title: 'NPO Radio 1' } });
   assert.equal((await heard('station'))!['name'], 'NPO Radio 1');
   await app.command('pause');
   await app.command('next');

@@ -44,8 +44,10 @@ export interface AppTrack {
   album?: string;
   /** The URL of a picture. */
   image?: string;
-  /** In seconds. Without it, this is a station. */
+  /** In seconds. */
   duration?: number;
+  /** The name of the station, for radio that also tells what is on. */
+  station?: string;
 }
 
 /** What another product plays, when the room plays along with it. */
@@ -55,6 +57,8 @@ export interface AppLeader {
   source: { id: string; name?: string; type?: string; category?: string };
 }
 
+/** What sort of thing plays. The app has a pause button for radio and music, and mutes a line-in instead. */
+export type AppKind = 'linein' | 'radio' | 'music';
 export type AppState = 'play' | 'pause' | 'stop';
 export type AppCommand = 'play' | 'pause' | 'stop' | 'next' | 'previous';
 
@@ -79,6 +83,14 @@ interface AppProductEvents {
 
 const COMMANDS: Record<string, AppCommand> = { Play: 'play', Pause: 'pause', Stop: 'stop', Forward: 'next', Backward: 'previous' };
 
+const TYPES: Record<AppKind, { type: string; category: string }> = {
+  linein: { type: 'A.AUX', category: 'MUSIC' },
+  radio: { type: 'BEO RADIO', category: 'RADIO' },
+  music: { type: 'MUSIC', category: 'MUSIC' },
+};
+/** The app drops a track that has no length. */
+const UNKNOWN_DURATION = 1;
+
 const asRecord = (value: unknown): Record<string, unknown> => (value && typeof value === 'object' ? (value as Record<string, unknown>) : {});
 
 /**
@@ -99,6 +111,7 @@ export class AppProduct extends EventEmitter<AppProductEvents> {
   private others: { available: string[]; playing: string[] } = { available: [], playing: [] };
   private track: AppTrack | null = null;
   private state: AppState = 'stop';
+  private kind: AppKind = 'music';
   private position = 0;
   /** When what plays began, as the products write it. */
   private since = '';
@@ -172,15 +185,17 @@ export class AppProduct extends EventEmitter<AppProductEvents> {
    * What plays now. `source` is the id of a source given before, or null for something else. `leader` is the product
    * the room plays along with.
    */
-  setPlaying({ source, state, track, position, leader }: { source: string | null; state: AppState; track?: AppTrack | null; position?: number; leader?: AppLeader | null }): void {
+  setPlaying({ source, state, kind = 'music', track, position, leader }: { source: string | null; state: AppState; kind?: AppKind; track?: AppTrack | null; position?: number; leader?: AppLeader | null }): void {
     const chosen = this.sources.find(({ id }) => id === source) ?? null;
     const started = this.state === 'stop' && state !== 'stop';
-    const changed = chosen?.id !== this.source?.id || started || (state === 'stop' && this.state !== 'stop') || JSON.stringify(leader ?? null) !== JSON.stringify(this.leader);
+    const stopped = this.state !== 'stop' && state === 'stop';
+    const changed = chosen?.id !== this.source?.id || kind !== this.kind || started || stopped || JSON.stringify(leader ?? null) !== JSON.stringify(this.leader);
     const sameTrack = JSON.stringify(track ?? null) === JSON.stringify(this.track);
     if (!this.since || state === 'stop' || this.state === 'stop') this.since = new Date().toISOString().replace('Z', '000');
     this.source = chosen;
     this.leader = leader ?? null;
     this.state = state;
+    this.kind = kind;
     this.track = track ?? null;
     this.position = position ?? 0;
     if (changed) this.tell(this.sourceNews());
@@ -407,12 +422,17 @@ export class AppProduct extends EventEmitter<AppProductEvents> {
     };
   }
 
+  private describePlaying(source: AppSource): object {
+    const { type, category } = TYPES[this.kind];
+    return { ...this.describe(source), sourceType: { type }, category };
+  }
+
   /** What plays, as the news has it: with those that hear it as a plain list, the room itself last. */
   private heard(): object {
     const source = this.playing();
     if (!source) return {};
     return {
-      source: this.leader ? this.describeLeader(this.leader) : this.describe(source),
+      source: this.leader ? this.describeLeader(this.leader) : this.describePlaying(source),
       listener: this.leader ? [this.jid, this.leader.jid] : [...this.others.playing, this.jid],
       lastUsed: this.since,
       state: this.state,
@@ -425,7 +445,7 @@ export class AppProduct extends EventEmitter<AppProductEvents> {
     const listeners = this.leader ? [this.leader.jid, this.jid] : [this.jid, ...this.others.playing];
     const jids = this.leader ? listeners : [...new Set([this.jid, ...this.others.playing, ...this.others.available])];
     return {
-      source: this.leader ? this.describeLeader(this.leader) : this.describe(source),
+      source: this.leader ? this.describeLeader(this.leader) : this.describePlaying(source),
       listenerList: {
         listener: listeners.map((jid) => ({ jid, _links: { '/relation/delete': { href: `./primaryExperience/?jid=${encodeURIComponent(jid)}` } } })),
         _capabilities: { editable: ['listener.jid'], value: { 'listener.jid': jids } },
@@ -459,11 +479,16 @@ export class AppProduct extends EventEmitter<AppProductEvents> {
     const { track } = this;
     if (!track || this.state === 'stop') return ['NOW_PLAYING_ENDED', 'playing', {}];
     const image = track.image ? [{ url: track.image, size: 'large', mediatype: '' }] : [];
-    if (!track.duration) return ['NOW_PLAYING_NET_RADIO', 'playing', { name: track.title, liveDescription: track.artist ?? '', image }];
+    if (this.leader ? !track.duration : this.kind === 'radio') {
+      const { title, artist, station = title } = track;
+      // The app leaves out a station that has nothing on.
+      const live = station === title ? artist || title : [artist, title].filter(Boolean).join(' - ');
+      return ['NOW_PLAYING_NET_RADIO', 'playing', { name: station, liveDescription: live, image, stationId: this.trackId(), playQueueItemId: this.trackId() }];
+    }
     return [
       'NOW_PLAYING_STORED_MUSIC',
       'playing',
-      { name: track.title, artist: track.artist ?? '', album: track.album ?? '', duration: Math.round(track.duration), trackImage: image, albumImage: image, playQueueItemId: this.trackId() },
+      { name: track.title, artist: track.artist ?? '', album: track.album ?? '', duration: Math.round(track.duration || UNKNOWN_DURATION), trackImage: image, albumImage: image, playQueueItemId: this.trackId() },
     ];
   }
 

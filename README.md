@@ -149,8 +149,10 @@ kitchen.on('command', (command) => {}); // play, pause, stop, next or previous
 kitchen.on('level', (level) => kitchen.setVolume(level)); // 0 to 100
 await kitchen.start();
 
-kitchen.setPlaying({ source: 'turntable', state: 'play', track: { title: 'So What', artist: 'Miles Davis', duration: 562 }, position: 7 });
+kitchen.setPlaying({ source: 'turntable', state: 'play', kind: 'music', track: { title: 'So What', artist: 'Miles Davis', duration: 562 }, position: 7 });
 ```
+
+`kind` is `music`, `radio` or `linein`. The app has a pause button for the first two, and mutes a line-in instead.
 
 A room can also offer the sources of the products themselves, such as the line input of a Core. `await new WebProduct(address).sources()` tells what a product has; those that are `shareable` can be played with `listen`. The product goes over to that source itself when it plays another, and stays silent when it is off:
 
