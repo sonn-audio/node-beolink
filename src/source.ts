@@ -26,7 +26,8 @@ export function entryOf({ id, name, kind }: Source, index = 1): SourceEntry {
   if (!/^[a-z\d-]+$/i.test(id)) throw new Error(`the id of a source has letters, digits and dashes, not "${id}"`);
   switch (kind) {
     case 'linein':
-      return { slot: `linein-${id}`, key: `linein-${id}`, name, type: 'LINE IN', category: 'MUSIC', index };
+      // Not LINE IN: the B&O app has no title and cover for one, also when the product was told them.
+      return { slot: `linein-${id}`, key: `linein-${id}`, name, type: 'MUSIC', category: 'MUSIC', index };
     case 'radio':
       return { slot: 'RADIO', key: 'beoradio', name, type: 'BEO RADIO', category: 'RADIO', index };
     case 'music':

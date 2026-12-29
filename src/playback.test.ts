@@ -281,7 +281,7 @@ test('a product chooses a source, and another one within the same session, over 
     playbacks.push(playback);
   });
   assert.equal(textOf(await product.choose('linein-deck'), 'connectionId'), FIRST);
-  assert.match(await product.status(), /<primary>linein-deck:1790.*<friendlyName>Turntable<.*<type>LINE IN<.*<state>play</);
+  assert.match(await product.status(), /<primary>linein-deck:1790.*<friendlyName>Turntable<.*<type>MUSIC<.*<state>play</);
   playbacks[0]!.write(pcm(0, 1062), process.hrtime.bigint());
   await settle();
   // The same once more is no other choice.
