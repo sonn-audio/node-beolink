@@ -114,7 +114,9 @@ export class Room extends EventEmitter<RoomEvents> {
   volume: Volume = { level: 0, muted: false };
   private current: Current | null = null;
   private readonly playbacks = new Set<Playback>();
-  private readonly sources: SourceEntry[];
+  private sources: SourceEntry[];
+  /** The same, as they were given. */
+  private offered: Source[] | undefined;
   private readonly choices = new Map<string, () => void>();
   /** The products that have nothing open for us from an earlier life. */
   private readonly settled = new Set<string>();
@@ -129,7 +131,14 @@ export class Room extends EventEmitter<RoomEvents> {
     super();
     this.jid = jidOf(product);
     const { source, sources } = options;
+    this.offered = sources;
     this.sources = sources ? entriesOf(sources) : source ? [entryOf({ id: 'music', name: source, kind: 'music' })] : [];
+  }
+
+  /** Offers other sources from now on. Call `register` for the products to know them; what plays goes on. */
+  setSources(sources: Source[]): void {
+    this.sources = entriesOf(sources);
+    this.offered = sources;
   }
 
   get session(): Session | null {
@@ -190,7 +199,7 @@ export class Room extends EventEmitter<RoomEvents> {
     const jid = connection.remote;
     const key = textOf(body, 'source') ?? textOf(body, 'sourceId');
     const at = this.sources.findIndex((one) => one.key === key || one.slot === key);
-    const source = this.options.sources?.[at];
+    const source = this.offered?.[at];
     if (!jid || !source) return false;
     const entry = this.sources[at]!;
     if ([...this.playbacks].some((playback) => playback.expects(jid, entry.key))) return false;
@@ -419,7 +428,7 @@ export class Room extends EventEmitter<RoomEvents> {
     const all = [...this.playbacks];
     const key = textOf(body, 'source') ?? textOf(body, 'sourceId') ?? '';
     const own = element === 'Connect' ? all.find((one) => one.expects(remote ?? '', key)) : all.find((one) => one.has(remote ?? ''));
-    return own ?? (this.options.sources ? undefined : all.at(-1));
+    return own ?? (this.offered ? undefined : all.at(-1));
   }
 
   // The invitation can come from any product in the session; the audio is always asked from the leader.

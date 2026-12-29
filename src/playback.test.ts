@@ -352,11 +352,19 @@ test('a choice no one takes is refused, and so is a source the room does not hav
   assert.throws(() => choices[0]!.play(), /no longer waits/);
   choices[1]!.play();
   await late;
+  // Other sources do nothing to what plays.
+  room.setSources([{ id: 'tape', name: 'Tape', kind: 'linein' }]);
+  const tape = assert.rejects(product.choose('linein-tape'));
+  await settle();
+  assert.equal(choices.pop()!.source.name, 'Tape');
+  room.setSources(SOURCES);
+  assert.match(await product.status(), /<primary>beoradio:/);
   const silent = assert.rejects(product.choose('linein-deck'));
   await settle();
   // It keeps what it had until something else starts.
   assert.match(await product.status(), /<primary>beoradio:/);
   await silent;
+  await tape;
   product.connection.end();
   await settle();
   await close();

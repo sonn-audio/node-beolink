@@ -86,6 +86,7 @@ sonn.on('choose', ({ jid, source, playing, play, refuse }) => {
 - Every `play()` is a playback of its own, so two products can each play something else from the same room.
 - A product that chooses another source leaves the playback it had: you get `leave` there first.
 - `setPaused(true)` shows that it stands still. It does nothing to the audio.
+- `room.setSources([...])` and then `room.register()` changes what is offered, without a break in what plays.
 
 It uses TCP 5222, TCP and UDP 1234, UDP 3319 and 3320, and mDNS (UDP 5353).
 
