@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { farewell, plainJid } from './discovery.js';
 import { A, decode, encode, PTR, SRV, TXT, type DnsRecord } from './dns.js';
-import { FpsSequence, parseFps, startPacket } from './fps.js';
+import { FpsOrder, parseFps, startPacket } from './fps.js';
 import { jidOf } from './product.js';
 import { parseConfiguration, registrationRequest } from './registration.js';
 import { entriesOf } from './source.js';
@@ -73,9 +73,26 @@ test('audio packets are read and other packets are left alone', () => {
   assert.equal(parseFps(packet), null);
 });
 
-test('missing packets are counted past the turn of the counter, late ones dropped', () => {
-  const order = new FpsSequence();
-  assert.deepEqual([65533, 65534, 1, 1, 0, 2].map((n) => order.next(n)), [0, 0, 2, null, null, 0]);
+test('missing packets are counted past the turn of the counter, late ones dropped', async () => {
+  const got: Array<[number, number]> = [];
+  const asked: number[][] = [];
+  const order = new FpsOrder(({ sequence }, missing) => got.push([sequence, missing]), (sequences) => asked.push(sequences));
+  const push = (...sequences: number[]) => sequences.forEach((sequence) => order.push(sequence, { sequence, presentationTime: 0n, position: 0n, pcm: Buffer.alloc(4) }));
+  push(65533, 65534, 1, 1, 65534, 2);
+  // What is missing is asked for once, and the rest waits for it.
+  assert.deepEqual([asked, got.splice(0)], [[[65535, 0]], [[65533, 0], [65534, 0]]]);
+  push(0, 65535);
+  assert.deepEqual(got.splice(0), [[65535, 0], [0, 0], [1, 0], [2, 0]]);
+  // A packet without audio takes a number, and is not missed.
+  order.push(3, null);
+  push(4);
+  assert.deepEqual(got.splice(0), [[4, 0]]);
+  // It does not wait for ever, nor for a break.
+  push(6, 9);
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  assert.deepEqual([asked.slice(1), got.splice(0)], [[[5], [7, 8]], [[6, 1], [9, 2]]]);
+  push(6, 100);
+  assert.deepEqual([asked.length, got], [3, [[100, 90]]]);
 });
 
 test('the shared configuration is read, with the revision of what is gone and of the list itself', () => {

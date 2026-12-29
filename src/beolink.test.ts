@@ -7,6 +7,7 @@ import { Beolink } from './beolink.js';
 import type { Clock } from './clock.js';
 import { Connection } from './connection.js';
 import type { Discovery } from './discovery.js';
+import { parseAgain } from './fps.js';
 import type { AudioChunk, Room } from './room.js';
 import type { Source } from './source.js';
 import { textOf } from './xml.js';
@@ -68,7 +69,9 @@ async function house() {
   };
   // The products are five seconds ahead of us.
   const clock: Clock = { start: async () => undefined, stop: async () => undefined, state: null, toLocal: (ptp) => ptp - 5_000_000_000n, toPtp: (local) => local + 5_000_000_000n };
-  const beolink = new Beolink({ address: ADDRESS, ports: { xmpp: 0, audio: 0 }, discovery, clock });
+  const missed = createSocket('udp4').bind(0, ADDRESS);
+  await once(missed, 'listening');
+  const beolink = new Beolink({ address: ADDRESS, ports: { xmpp: 0, audio: 0, peerAudio: missed.address().port - 1 }, discovery, clock });
   await beolink.start();
 
   /** Invites a room and plays to it, as the BeoSound Core does. */
@@ -107,9 +110,9 @@ async function house() {
     });
     connection.start();
     const invite = () => connection.request('set', `<ConnectRequest xmlns="beocore.player.1"><uniqueSourceId><source>beoradio</source><jid>${LEADER}</jid></uniqueSourceId></ConnectRequest>`);
-    return { connection, invite, send, asked, labels, close: () => { audio.close(); connection.end(); } };
+    return { connection, invite, send, missed, asked, labels, close: () => { audio.close(); connection.end(); } };
   };
-  return { beolink, play, writes, closed, close: async () => { await beolink.stop(); keeper.close(); } };
+  return { beolink, play, writes, closed, close: async () => { await beolink.stop(); keeper.close(); missed.close(); } };
 }
 
 test('a room is refused until it is registered, then gets the audio, and is refused again after', async () => {
@@ -259,8 +262,7 @@ test('registering reads the revision, writes once, and follows a new name', asyn
   const { beolink, writes, close } = await house();
   const first = beolink.addRoom({ name: 'Hal & trap', serial: '90000001' });
   const second = beolink.addRoom({ name: 'Zolder', serial: '90000002' });
-  await first.register();
-  await first.register();
+  assert.deepEqual([await first.register(), await first.register()], [true, false]);
   await second.register();
   await second.unregister();
   await second.unregister();
@@ -362,6 +364,26 @@ test('a room listens along without being invited, and says so when it is refused
   assert.deepEqual(leader.labels, ['NONE', 'NONE,PROPRIETARY', 'NONE']);
   await room.leave();
   assert.deepEqual([room.session, leader.asked.slice(-2)], [null, ['Disconnect', '_notification-unsubscribe']]);
+  leader.close();
+  await close();
+});
+
+test('a room asks the leader for a packet that went missing', async () => {
+  const { beolink, play, close } = await house();
+  const room = beolink.addRoom({ name: 'Zolder', serial: '90000009' });
+  await room.register();
+  const leader = await play(room.jid, 100);
+  const heard: number[][] = [];
+  room.on('audio', ({ sequence, missing }) => heard.push([sequence, missing]));
+  leader.invite();
+  await once(room, 'session');
+  leader.send();
+  leader.send(undefined, 1);
+  const [request] = await once(leader.missed, 'message');
+  assert.deepEqual(parseAgain(request), [3]);
+  leader.send(undefined, -2);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(heard, [[1, 0], [2, 0], [3, 0], [4, 0]]);
   leader.close();
   await close();
 });

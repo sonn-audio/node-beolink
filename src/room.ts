@@ -2,7 +2,7 @@ import { EventEmitter } from 'node:events';
 import { isDeepStrictEqual } from 'node:util';
 import type { Clock } from './clock.js';
 import type { Connection, IncomingRequest } from './connection.js';
-import { FPS_FORMAT, FpsSequence, rateOf, type FpsPacket } from './fps.js';
+import { FPS_FORMAT, FpsOrder, rateOf, type FpsPacket } from './fps.js';
 import { Playback, type PlaybackOptions } from './playback.js';
 import { hostOf, jidOf, type Product } from './product.js';
 import { CONFIGURATION_REQUEST, parseConfiguration, registrationRequest } from './registration.js';
@@ -36,7 +36,7 @@ export interface Session {
 }
 
 export interface AudioChunk extends FpsPacket {
-  /** Packets that went missing right before this one. */
+  /** Packets that went missing right before this one, and did not come when they were asked for again. */
   missing: number;
   /** When the first frame should sound on our own clock, `process.hrtime.bigint()`. Null while the clock is not known. */
   playAt: bigint | null;
@@ -80,7 +80,7 @@ interface RoomEvents {
 interface Current extends Session {
   connection: Connection;
   id: string | null;
-  sequence: FpsSequence;
+  order: FpsOrder;
   sampleRate: number | null;
   /** The first packets wait for two in a row: only the time between those tells the rate. */
   first: AudioChunk[];
@@ -107,6 +107,8 @@ export interface RoomLink {
   keeper(): string | undefined;
   products(): string[];
   isOurs(jid: string): boolean;
+  /** Asks a leader for packets that went missing. */
+  again(address: string, sequences: number[]): void;
   readonly clock: Clock;
   readonly audioPort: number;
   readonly webPort: number;
@@ -155,18 +157,20 @@ export class Room extends EventEmitter<RoomEvents> {
 
   /**
    * Adds this room to the configuration the products share. Without it every leader refuses us.
-   * Writes only when the entry is not there yet or no longer right.
+   * Writes only when the entry is not there yet or no longer right, and tells whether it did. The products can lose
+   * an entry, so call it again now and then.
    */
-  async register(): Promise<void> {
+  async register(): Promise<boolean> {
     await this.settle();
-    await this.withKeeper(async (connection) => {
+    return this.withKeeper(async (connection) => {
       const { revision, products } = parseConfiguration(await connection.request('set', CONFIGURATION_REQUEST));
       const entry = products.get(this.jid);
-      if (entry?.name === this.product.name && entry.renderDelayMs === this.renderDelayMs && isDeepStrictEqual([entry.schemes, entry.sources], [SCHEMES, this.sources])) return;
+      if (entry?.name === this.product.name && entry.renderDelayMs === this.renderDelayMs && isDeepStrictEqual([entry.schemes, entry.sources], [SCHEMES, this.sources])) return false;
       // Without a single revision this was not the configuration, and writing would be a guess.
       if (!revision) throw new Error('the shared configuration could not be read');
       if (entry) await this.configure(connection, 'Erase', entry.revision, entry);
       await this.configure(connection, 'Insert', revision + 1, { schemes: SCHEMES, sources: this.sources });
+      return true;
     });
   }
 
@@ -267,6 +271,7 @@ export class Room extends EventEmitter<RoomEvents> {
     const { current } = this;
     if (!current) return;
     this.current = null;
+    current.order.stop();
     if (!current.id) return;
     await this.signOff(current.connection, current.id).catch(() => undefined); // gone is gone
     this.emit('end', { dismissed });
@@ -319,15 +324,27 @@ export class Room extends EventEmitter<RoomEvents> {
     return this.current?.address ?? null;
   }
 
-  /** @internal */
-  receive(packet: FpsPacket): void {
+  /** @internal A packet of the leader, or null for one without audio. */
+  receive(sequence: number, packet: FpsPacket | null): void {
     const { current } = this;
     if (!current) return;
+    if (!current.order.started) {
+      if (!packet) return;
+      // A leader can begin with a packet left over from what it played before, with a moment long gone.
+      const playAt = this.link.clock.toLocal(packet.presentationTime);
+      if (playAt !== null && playAt < process.hrtime.bigint()) return;
+    }
+    current.order.push(sequence, packet);
+  }
+
+  /** @internal A listener at this address asks for packets again. */
+  again(address: string, sequences: number[]): void {
+    for (const playback of this.playbacks) playback.again(address, sequences);
+  }
+
+  private take(current: Current, packet: FpsPacket, missing: number): void {
+    if (this.current !== current) return;
     const playAt = this.link.clock.toLocal(packet.presentationTime);
-    // A leader can begin with a packet left over from what it played before, with a moment long gone.
-    if (!current.sequence.started && playAt !== null && playAt < process.hrtime.bigint()) return;
-    const missing = current.sequence.next(packet.sequence);
-    if (missing === null) return;
     const { last } = current;
     current.last = packet;
     if (last && !missing) current.sampleRate = rateOf(last, packet) ?? current.sampleRate;
@@ -350,7 +367,7 @@ export class Room extends EventEmitter<RoomEvents> {
    * Closes what we may have left open when we were cut off before. To a leader with nothing open it means nothing.
    */
   private async settle(): Promise<void> {
-    const products = this.link.products().filter((jid) => !this.settled.has(jid) && jid !== this.current?.leader);
+    const products = this.link.products().filter((jid) => !this.settled.has(jid) && jid !== this.current?.leader && ![...this.playbacks].some((playback) => playback.has(jid)));
     await Promise.all(
       products.map(async (jid) => {
         try {
@@ -368,12 +385,12 @@ export class Room extends EventEmitter<RoomEvents> {
     );
   }
 
-  private async withKeeper(work: (connection: Connection) => Promise<void>): Promise<void> {
+  private async withKeeper<T>(work: (connection: Connection) => Promise<T>): Promise<T> {
     const keeper = this.link.keeper();
     if (!keeper) throw new Error('no product on the network keeps the shared configuration');
     const connection = await this.link.connect(keeper, this.jid);
     try {
-      await work(connection);
+      return await work(connection);
     } finally {
       connection.done();
     }
@@ -447,7 +464,9 @@ export class Room extends EventEmitter<RoomEvents> {
     try {
       await Promise.all([this.leave(), this.stopPlaying()]);
       const connection = invited && leader === invited.remote ? invited : await this.link.connect(leader, this.jid);
-      mine = { leader, source, connection, address: connection.address, id: null, sequence: new FpsSequence(), sampleRate: null, first: [], last: null, listed: false, early: [], meter: null };
+      const { address } = connection;
+      const order = new FpsOrder((packet, missing) => mine && this.take(mine, packet, missing), (sequences) => this.link.again(address, sequences));
+      mine = { leader, source, connection, address, id: null, order, sampleRate: null, first: [], last: null, listed: false, early: [], meter: null };
       if (this.signal) mine.meter = new SignalMeter(this.signal, (present) => this.current === mine && this.emit('signal', present));
       this.current = mine;
       await connection.request(
@@ -460,6 +479,7 @@ export class Room extends EventEmitter<RoomEvents> {
       this.emit('session', { leader, address: mine.address, source });
       for (const chunk of mine.early.splice(0)) this.hand(mine, chunk);
     } catch (error) {
+      mine?.order.stop();
       if (mine && this.current !== mine) return;
       this.current = null;
       throw error;
@@ -498,6 +518,7 @@ export class Room extends EventEmitter<RoomEvents> {
   private finish(session: Current): void {
     if (this.current !== session) return;
     this.current = null;
+    session.order.stop();
     if (session.id) this.emit('end', { dismissed: false });
   }
 }

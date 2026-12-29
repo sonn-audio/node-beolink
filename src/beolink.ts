@@ -3,7 +3,7 @@ import { connect, createServer, type Server, type Socket } from 'node:net';
 import { PtpClock, type Clock } from './clock.js';
 import { Connection } from './connection.js';
 import { MdnsDiscovery, type Discovery } from './discovery.js';
-import { FPS_PORT, parseFps } from './fps.js';
+import { controlSequence, FPS_PORT, parseAgain, parseFps, writeAgain } from './fps.js';
 import type { Product } from './product.js';
 import { Room, type RoomOptions } from './room.js';
 
@@ -35,6 +35,8 @@ export class Beolink {
   private readonly connections = new Set<Connection>();
   private servers: Server[] = [];
   private audio: UdpSocket | null = null;
+  /** Where the products ask for audio they missed. */
+  private missed: UdpSocket | null = null;
   private xmppPort = 0;
   private stopping = false;
 
@@ -55,6 +57,7 @@ export class Beolink {
       const audioPort = await this.listenAudio(this.options.ports?.audio ?? FPS_PORT);
       // A leader keeps this open for as long as it plays and sends a byte every second.
       await this.listen(audioPort, (socket) => socket.resume());
+      await this.listenMissed(audioPort + 1);
       await this.clock.start();
       await this.discovery.start();
     } catch (error) {
@@ -72,9 +75,9 @@ export class Beolink {
     for (const socket of this.sockets) socket.destroy();
     await Promise.all(this.servers.map((server) => new Promise((resolve) => server.close(resolve))));
     this.servers = [];
-    const { audio } = this;
-    this.audio = null;
-    if (audio) await new Promise<void>((resolve) => audio.close(() => resolve()));
+    const sockets = [this.audio, this.missed];
+    this.audio = this.missed = null;
+    await Promise.all(sockets.map((socket) => socket && new Promise<void>((resolve) => socket.close(() => resolve()))));
     this.stopping = false;
   }
 
@@ -89,9 +92,10 @@ export class Beolink {
   }
 
   addRoom(product: Product, options: RoomOptions = {}): Room {
+    const audioPort = this.options.ports?.peerAudio ?? FPS_PORT;
     const room = new Room(
       product,
-      { connect: (jid, from) => this.connect(jid, from), keeper: () => this.discovery.keeper(), products: () => this.discovery.products(), isOurs: (jid) => this.rooms.has(jid), clock: this.clock, audioPort: this.options.ports?.peerAudio ?? FPS_PORT, webPort: this.options.ports?.peerWeb ?? WEB_PORT },
+      { connect: (jid, from) => this.connect(jid, from), keeper: () => this.discovery.keeper(), products: () => this.discovery.products(), isOurs: (jid) => this.rooms.has(jid), again: (address, sequences) => this.audio?.send(writeAgain(sequences), audioPort + 1, address, () => undefined), clock: this.clock, audioPort, webPort: this.options.ports?.peerWeb ?? WEB_PORT },
       this.options.renderDelayMs ?? 0,
       options,
     );
@@ -139,10 +143,11 @@ export class Beolink {
     const socket = createSocket('udp4');
     socket.on('message', (data, from) => {
       const packet = parseFps(data);
-      if (!packet) return;
+      const sequence = packet?.sequence ?? controlSequence(data);
+      if (sequence === null) return;
       // A leader plays one thing at a time, and sends it to an address, not to a room: it is for every room
       // that listens to this leader. Should it come once for each, the rooms drop what they already have.
-      for (const room of this.rooms.values()) if (room.audioFrom === from.address) room.receive(packet);
+      for (const room of this.rooms.values()) if (room.audioFrom === from.address) room.receive(sequence, packet);
     });
     return new Promise((resolve, reject) => {
       socket.once('error', reject);
@@ -156,6 +161,25 @@ export class Beolink {
         }
         this.audio = socket;
         resolve(socket.address().port);
+      });
+    });
+  }
+
+  /** Without this port the audio goes out all the same; what gets lost on the way then stays lost. */
+  private listenMissed(port: number): Promise<void> {
+    const socket = createSocket('udp4');
+    socket.on('message', (data, from) => {
+      const sequences = parseAgain(data);
+      if (sequences) for (const room of this.rooms.values()) room.again(from.address, sequences);
+    });
+    return new Promise((resolve) => {
+      socket.on('error', () => {
+        if (this.missed !== socket) socket.close();
+        resolve();
+      });
+      socket.bind(port, this.options.address, () => {
+        this.missed = socket;
+        resolve();
       });
     });
   }

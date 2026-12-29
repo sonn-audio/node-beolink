@@ -10,6 +10,8 @@ import { escapeXml, textOf } from './xml.js';
 /** Seconds, for a track that has no length. The B&O app moves its progress bar only up to there. */
 const UNKNOWN_DURATION = 1;
 const FRAME = FPS_FORMAT.channels * (FPS_FORMAT.bitDepth / 8);
+/** The packets kept for a product that misses one: about six seconds, as the products themselves do. */
+const KEPT = 256;
 /** How far the audio may be from where the packets before it left off. Further is a new start. */
 const JUMP = 1_500_000n;
 /** A television is off when it is invited, and asks for the audio once it is on: twenty seconds later at most. */
@@ -72,6 +74,8 @@ interface Stream {
   readonly socket: Socket;
   readonly beat: NodeJS.Timeout;
   sequence: number;
+  /** What went out last, by its sequence number, the oldest first. */
+  readonly sent: Map<number, Buffer>;
 }
 
 interface Listener {
@@ -332,12 +336,26 @@ export class Playback extends EventEmitter<PlaybackEvents> {
     this.position += FPS_FRAMES;
     if (at === null) return;
     for (const stream of this.streams.values()) {
-      this.udp.send(writeFps({ sequence: stream.sequence, presentationTime: at, position, pcm }), this.link.audioPort, stream.address, () => undefined);
-      stream.sequence = (stream.sequence + 1) & 0xffff;
-      if (stream.sequence === 1) {
-        this.udp.send(startPacket(1), this.link.audioPort, stream.address, () => undefined);
-        stream.sequence = 2;
-      }
+      const { sequence } = stream;
+      this.post(stream, writeFps({ sequence, presentationTime: at, position, pcm }));
+      if (sequence === 0) this.post(stream, startPacket(1));
+    }
+  }
+
+  private post(stream: Stream, packet: Buffer): void {
+    this.udp.send(packet, this.link.audioPort, stream.address, () => undefined);
+    stream.sent.delete(stream.sequence);
+    stream.sent.set(stream.sequence, packet);
+    if (stream.sent.size > KEPT) stream.sent.delete(stream.sent.keys().next().value!);
+    stream.sequence = (stream.sequence + 1) & 0xffff;
+  }
+
+  /** @internal A product at this address misses packets. Without them its sound starts over. */
+  again(address: string, sequences: number[]): void {
+    const stream = this.streams.get(address);
+    for (const sequence of new Set(sequences)) {
+      const packet = stream?.sent.get(sequence);
+      if (packet) this.udp.send(packet, this.link.audioPort, address, () => undefined);
     }
   }
 
@@ -349,7 +367,7 @@ export class Playback extends EventEmitter<PlaybackEvents> {
     socket.resume();
     const beat = setInterval(() => socket.writable && socket.write('\n'), 1000);
     socket.once('connect', () => socket.write('\n'));
-    const stream = { address, socket, beat, sequence: 0 };
+    const stream = { address, socket, beat, sequence: 0, sent: new Map<number, Buffer>() };
     this.streams.set(address, stream);
     return stream;
   }

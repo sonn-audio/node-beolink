@@ -8,7 +8,7 @@ import { Beolink } from './beolink.js';
 import type { Clock } from './clock.js';
 import { Connection } from './connection.js';
 import type { Discovery } from './discovery.js';
-import { parseFps, type FpsPacket } from './fps.js';
+import { parseFps, writeAgain, type FpsPacket } from './fps.js';
 import type { Choice, Room } from './room.js';
 import type { Source } from './source.js';
 import { textOf } from './xml.js';
@@ -94,7 +94,8 @@ async function house({ asks = true, clock: known = true } = {}) {
     web.closeAllConnections();
     web.close();
   };
-  return { beolink, room, packets, others, statuses, open, links, beats: () => beats, deleted, switchTo: (jid: string) => (playing = jid), close };
+  const again = (...sequences: number[]) => audio.send(writeAgain(sequences), beolink.ports.audio + 1, ADDRESS);
+  return { beolink, room, again, packets, others, statuses, open, links, beats: () => beats, deleted, switchTo: (jid: string) => (playing = jid), close };
 }
 
 /** Counts up, so every frame can be told from the others. */
@@ -367,5 +368,23 @@ test('a choice no one takes is refused, and so is a source the room does not hav
   await tape;
   product.connection.end();
   await settle();
+  await close();
+});
+
+test('a product that missed packets gets them again, as they were', async () => {
+  const { room, again, packets, others, close } = await house();
+  const playback = await room.play();
+  await playback.invite(FIRST);
+  playback.write(pcm(0, 4 * 1062), process.hrtime.bigint() + 2_000_000_000n);
+  await settle();
+  const [, second, third] = packets.splice(0);
+  again(3, 2, 2, 1, 900);
+  await settle();
+  assert.deepEqual([packets, others.length], [[third, second], 2]);
+  await playback.stop();
+  packets.length = 0;
+  again(2);
+  await settle();
+  assert.equal(packets.length, 0);
   await close();
 });

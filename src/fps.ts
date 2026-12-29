@@ -65,23 +65,90 @@ export function rateOf(first: FpsPacket, second: FpsPacket): number | null {
   return RATES.find((known) => Math.abs(rate / known - 1) < 0.005) ?? null;
 }
 
-/** Puts the packets of one stream in order: counts what is missing, drops what is double or late. */
-export class FpsSequence {
+/** The sequence number of a packet without audio, which takes one from the same count. Null for anything else. */
+export function controlSequence(data: Buffer): number | null {
+  return data.length === 16 && data.readUInt16BE(0) === MAGIC ? data.readUInt16BE(2) : null;
+}
+
+// A listener that misses packets asks for them again, on the port next to that of the audio.
+const AGAIN = 0x1235;
+/** More than this in a row is a break in the audio, not a packet that got lost. */
+const MOST_AGAIN = 16;
+
+export function writeAgain(sequences: number[]): Buffer {
+  const data = Buffer.alloc(4 + 2 * sequences.length);
+  data.writeUInt16BE(AGAIN, 0);
+  data.writeUInt16BE(sequences.length, 2);
+  sequences.forEach((sequence, i) => data.writeUInt16BE(sequence, 4 + 2 * i));
+  return data;
+}
+
+/** The sequence numbers that are asked for, or null for something else. */
+export function parseAgain(data: Buffer): number[] | null {
+  if (data.length < 6 || data.readUInt16BE(0) !== AGAIN) return null;
+  const count = data.readUInt16BE(2);
+  if (data.length < 4 + 2 * count) return null;
+  return Array.from({ length: count }, (_, i) => data.readUInt16BE(4 + 2 * i));
+}
+
+/** How long the packets after a missing one wait for it. They come much further ahead of their time. */
+const AGAIN_WAIT = 50;
+
+/**
+ * Puts the packets of one stream in order. What is missing is asked for again and waited for; what is double or too
+ * late is dropped. A packet without audio is given as null: it only takes a number.
+ */
+export class FpsOrder {
   private last: number | null = null;
+  private readonly held = new Map<number, { packet: FpsPacket | null; until: number }>();
+  private timer: NodeJS.Timeout | null = null;
+
+  /** `deliver` gets the number of packets that stayed away before this one. */
+  constructor(
+    private readonly deliver: (packet: FpsPacket, missing: number) => void,
+    private readonly ask: (sequences: number[]) => void,
+  ) {}
 
   get started(): boolean {
     return this.last !== null;
   }
 
-  /** The number of packets missing before this one, or null when it should be dropped. */
-  next(sequence: number): number | null {
-    if (this.last === null) {
-      this.last = sequence;
-      return 0;
+  push(sequence: number, packet: FpsPacket | null): void {
+    this.last ??= (sequence - 1) & 0xffff;
+    const step = this.step(sequence);
+    if (step === 0 || step > 0x7fff || this.held.has(sequence)) return;
+    const furthest = Math.max(0, ...[...this.held.keys()].map((held) => this.step(held)));
+    const gap = step - furthest - 1;
+    this.held.set(sequence, { packet, until: performance.now() + (gap > MOST_AGAIN ? 0 : AGAIN_WAIT) });
+    if (gap > 0 && gap <= MOST_AGAIN) this.ask(Array.from({ length: gap }, (_, i) => (this.last! + furthest + 1 + i) & 0xffff));
+    this.release();
+  }
+
+  stop(): void {
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
+    this.held.clear();
+  }
+
+  private step(sequence: number): number {
+    return (sequence - this.last!) & 0xffff;
+  }
+
+  private release(): void {
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
+    while (this.held.size) {
+      const next = [...this.held.keys()].reduce((a, b) => (this.step(a) < this.step(b) ? a : b));
+      const { packet, until } = this.held.get(next)!;
+      const missing = this.step(next) - 1;
+      const wait = until - performance.now();
+      if (missing && wait > 0) {
+        this.timer = setTimeout(() => this.release(), wait);
+        return;
+      }
+      this.held.delete(next);
+      this.last = next;
+      if (packet) this.deliver(packet, missing);
     }
-    const step = (sequence - this.last) & 0xffff;
-    if (step === 0 || step > 0x7fff) return null;
-    this.last = sequence;
-    return step - 1;
   }
 }

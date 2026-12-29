@@ -95,7 +95,9 @@ sonn.on('choose', ({ jid, source, playing, play, refuse }) => {
 - `setPaused(true)` shows that it stands still. It does nothing to the audio.
 - `room.setSources([...])` and then `room.register()` changes what is offered, without a break in what plays.
 
-It uses TCP 5222, TCP and UDP 1234, UDP 3319 and 3320, and mDNS (UDP 5353).
+It uses TCP 5222, TCP and UDP 1234, UDP 1235, 3319 and 3320, and mDNS (UDP 5353).
+
+Audio that gets lost on the way is sent again when a product asks for it, on UDP 1235, and a room asks a product in the same way.
 
 `beolink.clock.state` tells which product gives the time and how good the measurements are. The clock only follows. A cable gives better time than Wi-Fi.
 
@@ -107,7 +109,7 @@ The products share one configuration, and one of them keeps it (`_beoconfig._tcp
 
 A BeoVision Eclipse only plays along with a room that offers a source there: `addRoom({ name, serial }, { source: 'Music' })`. Without it the television accepts the invitation and then does nothing. A BeoSound Shape does not mind.
 
-Every value in the configuration has a revision number, which counts up for the whole house. `register` reads the configuration first and takes the next one. It writes nothing when the room is already there as it should be.
+Every value in the configuration has a revision number, which counts up for the whole house. `register` reads the configuration first and takes the next one. It writes nothing when the room is already there as it should be, and resolves with whether it wrote. The products can lose an entry, for instance when they rebuild the configuration while you are away, so call `register` again every few minutes.
 
 ## A product itself
 
