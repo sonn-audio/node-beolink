@@ -8,6 +8,7 @@ import type { Clock } from './clock.js';
 import { Connection } from './connection.js';
 import type { Discovery } from './discovery.js';
 import type { AudioChunk } from './room.js';
+import type { Source } from './source.js';
 import { textOf } from './xml.js';
 
 const ADDRESS = '127.0.0.1';
@@ -206,6 +207,20 @@ test('registering reads the revision, writes once, and follows a new name', asyn
   await beolink.addRoom({ name: 'Overloop', serial: '90000001' }).register();
   // 43 belonged to a room that is gone, and is still taken.
   assert.deepEqual(writes, ['Erase 90000001 42', 'Insert 90000001 44']);
+  await close();
+});
+
+test('registering writes again when the sources are others, and only then', async () => {
+  const { beolink, writes, close } = await house();
+  const line = { id: 'a', name: 'Turntable', kind: 'linein' } as const;
+  const radio = { id: 'b', name: 'Radio', kind: 'radio' } as const;
+  const offer = async (...sources: Source[]) => {
+    const room = beolink.addRoom({ name: 'Sonn', serial: '90000008' }, { listens: false, sources });
+    await room.register();
+    await beolink.removeRoom(room);
+    return writes.splice(0).length;
+  };
+  assert.deepEqual([await offer(line, radio), await offer(line, radio), await offer(line), await offer({ ...line, name: 'Tape' }), await offer(line, radio), await offer(radio, line)], [1, 0, 2, 2, 2, 2]);
   await close();
 });
 

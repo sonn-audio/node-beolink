@@ -2,13 +2,16 @@ import assert from 'node:assert/strict';
 import { createSocket } from 'node:dgram';
 import { once } from 'node:events';
 import { createServer as createWeb } from 'node:http';
-import { createServer, type AddressInfo, type Socket } from 'node:net';
+import { connect, createServer, type AddressInfo, type Socket } from 'node:net';
 import { test } from 'node:test';
 import { Beolink } from './beolink.js';
 import type { Clock } from './clock.js';
 import { Connection } from './connection.js';
 import type { Discovery } from './discovery.js';
 import { parseFps, type FpsPacket } from './fps.js';
+import type { Choice, Room } from './room.js';
+import type { Source } from './source.js';
+import { textOf } from './xml.js';
 
 const ADDRESS = '127.0.0.1';
 const LISTENERS = ['2797.1293039.11111111@products.bang-olufsen.com', '2797.1293039.22222222@products.bang-olufsen.com'];
@@ -237,5 +240,122 @@ test('the products hear what plays, once for a track, and how far it is, once fo
   assert.match(heard[1]!, /<url>http:\/\/x\/y\.png\?a=1&amp;b=2<\/url><size>large<\/size><mediatype>image\/png</);
   assert.doesNotMatch(heard[1]! + heard[2]!, /uration>/);
   assert.notEqual(/plid-\d+/.exec(heard[0]!)![0], /plid-\d+/.exec(heard[1]!)![0]);
+  await close();
+});
+
+const SOURCES: Source[] = [
+  { id: 'deck', name: 'Turntable', kind: 'linein' },
+  { id: 'stations', name: 'Our radio', kind: 'radio' },
+];
+
+/** A product that chooses a source by itself. */
+async function borrower(beolink: Beolink, room: Room, jid: string) {
+  const socket = connect(beolink.ports.xmpp, ADDRESS);
+  await once(socket, 'connect');
+  const connection = new Connection(socket, { local: jid, remote: room.jid });
+  const heard: string[] = [];
+  connection.on('notification', (body) => heard.push(body));
+  connection.start();
+  return {
+    connection,
+    heard,
+    choose: (key: string) => connection.request('set', `<Connect xmlns="beocore.player.1"><sourceId>${key}</sourceId><uniqueSourceId><source>${key}</source><jid>${room.jid}</jid></uniqueSourceId></Connect>`),
+    status: () => connection.request('set', '<_notification-subscribe xmlns="beocore.notifications.1"></_notification-subscribe>'),
+    press: (code: number) => connection.notify(`<Forward xmlns="beocore.tunnel.1"><data>${Buffer.from([0, 0, 0, 0, code, 0, 0, 0, 0, 0, 0, 0, 0]).toString('base64')}</data></Forward>`),
+  };
+}
+
+test('a product chooses a source, and another one within the same session, over the stream it has', async () => {
+  const { beolink, packets, open, close } = await house();
+  const room = beolink.addRoom({ name: 'Sonn', serial: '90000003' }, { listens: false, sources: SOURCES });
+  const product = await borrower(beolink, room, FIRST);
+  const chosen: string[] = [];
+  const commands: string[] = [];
+  const playbacks = [] as ReturnType<Choice['play']>[];
+  room.on('choose', (choice) => {
+    chosen.push(`${choice.jid === FIRST} ${choice.source.id} ${choice.playing.length}`);
+    const playback = choice.play();
+    playback.on('command', (command) => commands.push(`${choice.source.id} ${command}`));
+    playbacks.push(playback);
+  });
+  assert.equal(textOf(await product.choose('linein-deck'), 'connectionId'), FIRST);
+  assert.match(await product.status(), /<primary>linein-deck:1790.*<friendlyName>Turntable<.*<type>LINE IN<.*<state>play</);
+  playbacks[0]!.write(pcm(0, 1062), process.hrtime.bigint());
+  await settle();
+  // The same once more is no other choice.
+  await product.choose('linein-deck');
+  assert.equal(chosen.length, 1);
+
+  await product.choose('beoradio');
+  assert.deepEqual([chosen, playbacks.map(({ members }) => members)], [['true deck 0', 'true stations 0'], [[], [FIRST]]]);
+  await playbacks[0]!.stop();
+  playbacks[1]!.nowPlaying({ station: 'Radio 4 & more', live: 'Bach', image: 'http://x/y.png' }, 5);
+  playbacks[1]!.write(pcm(0, 1062), process.hrtime.bigint());
+  await settle();
+  assert.deepEqual([packets.map(({ sequence }) => sequence), open.size], [[0, 2], 1]);
+  assert.ok(product.heard.some((body) => /SOURCE_EXPERIENCE_CHANGED.*<id>beoradio:.*Our radio/.test(body)));
+  assert.match(await product.status(), /<type>NOW_PLAYING_NET_RADIO<.*<name>Radio 4 &amp; more<.*<url>http:\/\/x\/y\.png<.*<liveDescription>Bach<.*<position>5</);
+
+  for (const code of [0x1e, 0x7e, 0x1f, 0x7e, 0x36, 0x35, 0x01]) product.press(code);
+  await settle();
+  assert.deepEqual(commands, ['stations next', 'stations previous', 'stations pause', 'stations play']);
+  product.heard.length = 0;
+  playbacks[1]!.setPaused(true);
+  playbacks[1]!.setPaused(true);
+  await settle();
+  assert.deepEqual(product.heard.map((body) => [textOf(body, 'type'), textOf(body, 'state')]), [['PROGRESS_INFORMATION', 'pause'], ['SOURCE_EXPERIENCE_CHANGED', 'pause']]);
+
+  const left = once(playbacks[1]!, 'leave');
+  await product.connection.request('set', '<Disconnect xmlns="beocore.player.1"></Disconnect>');
+  await left;
+  await settle();
+  assert.equal(open.size, 0);
+  await close();
+});
+
+test('two products each play a source of the same room, or play along with each other', async () => {
+  const { beolink, close } = await house();
+  const room = beolink.addRoom({ name: 'Sonn', serial: '90000003' }, { listens: false, sources: SOURCES });
+  const [first, second] = [await borrower(beolink, room, FIRST), await borrower(beolink, room, SECOND)];
+  room.on('choose', ({ play, playing, source }) => play(source.kind === 'linein' ? playing[0] : undefined));
+  await first.choose('beoradio');
+  await second.choose('beoradio');
+  // Each is told of its own alone.
+  for (const [one, other] of [[first, SECOND], [second, FIRST]] as const) assert.ok(!(await one.status()).includes(other));
+  await first.choose('linein-deck');
+  await second.choose('linein-deck');
+  for (const one of [first, second]) assert.ok((await one.status()).includes(`<listener><item>${FIRST}</item><item>${SECOND}</item>`));
+  // What plays is there to join, each thing by itself.
+  const offers = await first.connection.request('set', '<Experiences xmlns="beocore.player.1"></Experiences>');
+  assert.match(offers, /<source>linein-deck<\/source>/);
+  first.connection.end();
+  second.connection.end();
+  await settle();
+  await close();
+});
+
+test('a choice no one takes is refused, and so is a source the room does not have', { timeout: 12_000 }, async () => {
+  const { beolink, close } = await house();
+  const room = beolink.addRoom({ name: 'Sonn', serial: '90000003' }, { listens: false, sources: SOURCES });
+  const product = await borrower(beolink, room, FIRST);
+  await assert.rejects(product.choose('linein-deck'));
+  const choices: Choice[] = [];
+  room.on('choose', (choice) => choices.push(choice));
+  await assert.rejects(product.choose('music'));
+  assert.equal(choices.length, 0);
+  // Two in a row: only the last one still counts.
+  const early = assert.rejects(product.choose('linein-deck'));
+  const late = product.choose('beoradio');
+  await early;
+  assert.throws(() => choices[0]!.play(), /no longer waits/);
+  choices[1]!.play();
+  await late;
+  const silent = assert.rejects(product.choose('linein-deck'));
+  await settle();
+  // It keeps what it had until something else starts.
+  assert.match(await product.status(), /<primary>beoradio:/);
+  await silent;
+  product.connection.end();
+  await settle();
   await close();
 });

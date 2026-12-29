@@ -1,4 +1,5 @@
 import { jidOf, macOf, type Product } from './product.js';
+import type { SourceEntry } from './source.js';
 import { escapeXml, unescapeXml } from './xml.js';
 
 // The products share one configuration. A leader only plays to a listener it finds there, under
@@ -11,13 +12,13 @@ export interface Registration {
   revision: number;
   /** How long this product needs to make sound out of audio. */
   renderDelayMs: number;
-  /** The name of the source others can take from this product, `music`. Without it there is none. */
-  source?: string;
+  /** What others can take from this product. */
+  sources?: SourceEntry[];
 }
 
 const key = (text: string): string => escapeXml(text.replaceAll('%', '%25').replaceAll('.', '%2E'));
 
-export function registrationRequest(action: 'Insert' | 'Erase', { product, revision, renderDelayMs, source }: Registration): string {
+export function registrationRequest(action: 'Insert' | 'Erase', { product, revision, renderDelayMs, sources = [] }: Registration): string {
   if (!Number.isSafeInteger(revision) || revision < 1) throw new Error('the revision is a whole number above zero');
   const stamp = `<item name="_revision"><data>${revision}</data></item>`;
   const value = (name: string, data: string | number) => `<item name="${name}"><data>${escapeXml(String(data))}</data>${stamp}</item>`;
@@ -25,18 +26,18 @@ export function registrationRequest(action: 'Insert' | 'Erase', { product, revis
   const empty = (name: string) => group(name, value('^emptyValue', 'true'), stamp);
   const version = group('StreamingVersions#1', value('Ver#1', 1));
 
-  const sourceEntry = (name: string) => [
-    value('Category#1', 'MUSIC'),
+  const sourceEntry = ({ key: id, name, type, category, index }: SourceEntry) => [
+    value('Category#1', category),
     group('ContentProtection#1', group('Schemes#1', value('Scheme#1', 'NONE'))),
     empty('EmbeddedBinary#1'),
     value('InUse#1', 'true'),
-    value('Index#1', 1),
+    value('Index#1', index),
     value('Linkable#1', 'true'),
     value('Name#1', name),
     value('ProductName#1', product.name),
     empty('Profile#1'),
-    group('SourceType#1', value('Type#1', 'MUSIC')),
-    group('UniqueSourceId#1', value('Jid#1', jidOf(product).replaceAll('.', '%2E')), value('Source#1', 'music')),
+    group('SourceType#1', value('Type#1', type)),
+    group('UniqueSourceId#1', value('Jid#1', jidOf(product).replaceAll('.', '%2E')), value('Source#1', id)),
   ];
 
   const entry = group(
@@ -54,7 +55,7 @@ export function registrationRequest(action: 'Insert' | 'Erase', { product, revis
       ),
       group('Fps#1', version),
       group('Integrate#1', value('Role#1', 'none'), empty('Jid#1')),
-      ...(source ? [group('Sources#1', group('TP1', ...sourceEntry(source)))] : []),
+      ...(sources.length ? [group('Sources#1', ...sources.map((source) => group(key(source.slot), ...sourceEntry(source))))] : []),
     ),
   );
   return `<${action} xmlns="beocore.configuration.1"><config>${entry}</config><version>1</version></${action}>`;
@@ -68,7 +69,8 @@ export interface RegisteredProduct {
   name: string;
   renderDelayMs: number;
   revision: number;
-  source?: string;
+  /** In the order the products show them. */
+  sources: SourceEntry[];
 }
 
 export interface Configuration {
@@ -94,11 +96,21 @@ export function parseConfiguration(xml: string): Configuration {
     if (name === '_revision') use(Number(value));
     if (!jid) return;
     let product = configuration.products.get(jid);
-    if (!product) configuration.products.set(jid, (product = { name: '', renderDelayMs: 0, revision: 0 }));
+    if (!product) configuration.products.set(jid, (product = { name: '', renderDelayMs: 0, revision: 0, sources: [] }));
     if (name === '_revision') product.revision = Math.max(product.revision, Number(value) || 0);
     else if (path.length === 3 && name === 'Name#1') product.name = value;
     else if (path.length === 3 && name === 'RenderDelayMs#1') product.renderDelayMs = Number(value) || 0;
-    else if (path.length === 5 && path[2] === 'Sources#1' && path[3] === 'TP1' && name === 'Name#1') product.source = value;
+    else if (path.length > 4 && path[2] === 'Sources#1') {
+      const slot = path[3]!;
+      let source = product.sources.find((one) => one.slot === slot);
+      if (!source) product.sources.push((source = { slot, key: '', name: '', type: '', category: '', index: 0 }));
+      const field = path.slice(4).join('/');
+      if (field === 'Name#1') source.name = value;
+      else if (field === 'Category#1') source.category = value;
+      else if (field === 'Index#1') source.index = Number(value) || 0;
+      else if (field === 'SourceType#1/Type#1') source.type = value;
+      else if (field === 'UniqueSourceId#1/Source#1') source.key = value;
+    }
   };
   for (const [, tag, name, text] of xml.matchAll(/<(\/?[\w:.-]+)(?:\s+name="([^"]*)")?[^>]*>([^<]*)/g)) {
     if (tag === 'item') path.push(decodeKey(unescapeXml(name ?? '')));
@@ -110,6 +122,7 @@ export function parseConfiguration(xml: string): Configuration {
     } else if (tag === 'deleted') deleted = true;
     else if (tag === '/deleted') deleted = false;
   }
+  for (const { sources } of configuration.products.values()) sources.sort((a, b) => a.index - b.index);
   return configuration;
 }
 

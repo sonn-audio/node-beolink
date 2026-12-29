@@ -60,6 +60,33 @@ await playback.stop();
 
 `beolink.addRoom(product, { listens: false })` makes a room that only plays to others: it turns invitations away. `beolink.addressOf(jid)` is the address a product has now.
 
+### Sources the products choose themselves
+
+A room can offer sources: inputs, and one radio. A product that is linked to the room, on the settings page of the product itself (BeoLink, two places at most), shows them among its own, also in the B&O app:
+
+```ts
+const sonn = beolink.addRoom({ name: 'Sonn', serial: '90000002' }, {
+  listens: false,
+  sources: [
+    { id: 'turntable', name: 'Turntable', kind: 'linein' },
+    { id: 'stations', name: 'Our radio', kind: 'radio' },
+  ],
+});
+await sonn.register();
+
+sonn.on('choose', ({ jid, source, playing, play, refuse }) => {
+  const playback = play(); // or play(playing[0]), to play along with who has this source already
+  playback.nowPlaying({ station: 'Radio 4', live: 'Bach' }, 0);
+  playback.on('command', (command) => {}); // play, pause, next or previous
+  playback.on('leave', () => playback.stop());
+});
+```
+
+- The product waits until `play` or `refuse` is called, for six seconds at most. Without a listener for `choose` it is refused at once.
+- Every `play()` is a playback of its own, so two products can each play something else from the same room.
+- A product that chooses another source leaves the playback it had: you get `leave` there first.
+- `setPaused(true)` shows that it stands still. It does nothing to the audio.
+
 It uses TCP 5222, TCP and UDP 1234, UDP 3319 and 3320, and mDNS (UDP 5353).
 
 `beolink.clock.state` tells which product gives the time and how good the measurements are. The clock only follows. A cable gives better time than Wi-Fi.
@@ -123,6 +150,7 @@ Give every room a serial number and a port of its own, and keep them: the app di
 | Finding products, being found | works with real products |
 | Registering, session, audio | works with a BeoSound Core as leader and a BeoVision Eclipse as keeper |
 | Playing to other products | works with a BeoSound Shape and a BeoVision Eclipse; also both at once |
+| Sources the products choose | tried with a BeoSound Shape and one source at a time: choosing, radio news, next, previous, pause and play; several products at once only in the tests |
 | Following the PTP clock | works with a real product as master |
 | Several rooms on one address | works; a leader sends one stream to an address, and names only one of the rooms there as listener |
 | Mozart products (Beosound Level, Balance, ...) as leader | not tried; expected to use this same transport for older listeners |

@@ -1,8 +1,9 @@
 export { Beolink, type BeolinkOptions } from './beolink.js';
-export type { AudioChunk, Room, RoomOptions, Session, Volume } from './room.js';
-export type { Playback, PlaybackOptions, Track } from './playback.js';
+export type { AudioChunk, Choice, Room, RoomOptions, Session, Volume } from './room.js';
+export type { Playback, PlaybackCommand, PlaybackOptions, Station, Track } from './playback.js';
 export { WebProduct, type ProductCommand } from './webproduct.js';
 export type { PlayState, ProductNews, ProductSource } from './news.js';
+export type { Source, SourceKind } from './source.js';
 export type { Product } from './product.js';
 export { jidOf } from './product.js';
 export { MdnsDiscovery, type Discovery } from './discovery.js';

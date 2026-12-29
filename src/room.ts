@@ -1,14 +1,19 @@
 import { EventEmitter } from 'node:events';
+import { isDeepStrictEqual } from 'node:util';
 import type { Clock } from './clock.js';
 import type { Connection, IncomingRequest } from './connection.js';
 import { FPS_FORMAT, FpsSequence, rateOf, type FpsPacket } from './fps.js';
 import { Playback, type PlaybackOptions } from './playback.js';
 import { hostOf, jidOf, type Product } from './product.js';
 import { CONFIGURATION_REQUEST, parseConfiguration, registrationRequest } from './registration.js';
+import { entriesOf, entryOf, type Source, type SourceEntry } from './source.js';
 import { escapeXml, textOf } from './xml.js';
 
 // What the products of this generation state, in line with the `ver` we announce.
 const FEATURES = ['jid\\20escaping', 'beocore.player.1', 'beocore.tunnel.1', 'beocore.product.1', 'beocore.configuration.1', 'beocore.notifications.1'];
+
+/** A product waits this long at most for the source it chose. */
+const CHOICE_TIMEOUT = 6000;
 
 export interface Session {
   /** The product that plays. */
@@ -33,12 +38,25 @@ export interface Volume {
   muted: boolean;
 }
 
+/** A product chose one of the sources of the room by itself. It waits until one of the two is called. */
+export interface Choice {
+  jid: string;
+  source: Source;
+  /** What plays from this source already. */
+  playing: Playback[];
+  /** Plays to the product: something of its own, or along with one of `playing`. Throws when the product no longer waits. */
+  play(along?: Playback): Playback;
+  refuse(): void;
+}
+
 interface RoomEvents {
   session: [Session];
   audio: [AudioChunk];
   end: [];
   /** The leader turned us away. */
   refused: [Error];
+  /** Refused at once when no one listens to this. */
+  choose: [Choice];
   /** What the leader tells about its source and what plays, as XML. */
   notification: [string];
   /** A question we do not know. */
@@ -62,6 +80,8 @@ export interface RoomOptions {
   listens?: boolean;
   /** The name of the source the room offers in the shared configuration. Without it others see a room without sources. */
   source?: string;
+  /** What the other products can choose by themselves, in this order. Instead of `source`. */
+  sources?: Source[];
 }
 
 /** @internal */
@@ -79,7 +99,9 @@ export class Room extends EventEmitter<RoomEvents> {
   /** What we answer when a product asks for our volume. */
   volume: Volume = { level: 0, muted: false };
   private current: Current | null = null;
-  private playback: Playback | null = null;
+  private readonly playbacks = new Set<Playback>();
+  private readonly sources: SourceEntry[];
+  private readonly choices = new Map<string, () => void>();
   /** The products that have nothing open for us from an earlier life. */
   private readonly settled = new Set<string>();
 
@@ -92,6 +114,8 @@ export class Room extends EventEmitter<RoomEvents> {
   ) {
     super();
     this.jid = jidOf(product);
+    const { source, sources } = options;
+    this.sources = sources ? entriesOf(sources) : source ? [entryOf({ id: 'music', name: source, kind: 'music' })] : [];
   }
 
   get session(): Session | null {
@@ -109,11 +133,11 @@ export class Room extends EventEmitter<RoomEvents> {
     await this.withKeeper(async (connection) => {
       const { revision, products } = parseConfiguration(await connection.request('set', CONFIGURATION_REQUEST));
       const entry = products.get(this.jid);
-      if (entry?.name === this.product.name && entry.renderDelayMs === this.renderDelayMs && entry.source === this.options.source) return;
+      if (entry?.name === this.product.name && entry.renderDelayMs === this.renderDelayMs && isDeepStrictEqual(entry.sources, this.sources)) return;
       // Without a single revision this was not the configuration, and writing would be a guess.
       if (!revision) throw new Error('the shared configuration could not be read');
-      if (entry) await this.configure(connection, 'Erase', entry.revision, entry.source);
-      await this.configure(connection, 'Insert', revision + 1, this.options.source);
+      if (entry) await this.configure(connection, 'Erase', entry.revision, entry.sources);
+      await this.configure(connection, 'Insert', revision + 1, this.sources);
     });
   }
 
@@ -121,29 +145,77 @@ export class Room extends EventEmitter<RoomEvents> {
   async unregister(): Promise<void> {
     await this.withKeeper(async (connection) => {
       const entry = parseConfiguration(await connection.request('set', CONFIGURATION_REQUEST)).products.get(this.jid);
-      if (entry) await this.configure(connection, 'Erase', entry.revision, entry.source);
+      if (entry) await this.configure(connection, 'Erase', entry.revision, entry.sources);
     });
   }
 
   /** Starts playing from this room to other products. Steps out of the session the room listens to, and ends what it played before. */
   async play(options: PlaybackOptions = {}): Promise<Playback> {
     await this.leave();
-    await this.playback?.stop();
+    await this.stopPlaying();
+    return this.begin(entryOf({ id: 'music', name: options.source ?? this.product.name, kind: 'music' }));
+  }
+
+  private begin(source: SourceEntry): Playback {
     const { link } = this;
     const playback = new Playback(
       { jid: this.jid, name: this.product.name, clock: link.clock, audioPort: link.audioPort, webPort: link.webPort, connect: (jid) => link.connect(jid, this.jid) },
-      options,
+      source,
     );
-    this.playback = playback;
-    playback.once('end', () => {
-      if (this.playback === playback) this.playback = null;
-    });
+    this.playbacks.add(playback);
+    playback.once('end', () => this.playbacks.delete(playback));
     return playback;
+  }
+
+  private async stopPlaying(): Promise<void> {
+    await Promise.all([...this.playbacks].map((playback) => playback.stop()));
+  }
+
+  /** Hands a Connect for one of our sources to whoever decides what plays. False when it is not one. */
+  private choose(connection: Connection, { id, body }: IncomingRequest): boolean {
+    const jid = connection.remote;
+    const key = textOf(body, 'source') ?? textOf(body, 'sourceId');
+    const at = this.sources.findIndex((one) => one.key === key || one.slot === key);
+    const source = this.options.sources?.[at];
+    if (!jid || !source) return false;
+    const entry = this.sources[at]!;
+    if ([...this.playbacks].some((playback) => playback.expects(jid, entry.key))) return false;
+    // Only the last one counts.
+    this.choices.get(jid)?.();
+    let open = true;
+    const close = () => {
+      open = false;
+      clearTimeout(timer);
+      connection.off('close', close);
+      if (this.choices.get(jid) === refuse) this.choices.delete(jid);
+    };
+    const refuse = () => {
+      if (!open) return;
+      close();
+      connection.refuse(id);
+    };
+    const timer = setTimeout(refuse, CHOICE_TIMEOUT);
+    connection.on('close', close);
+    this.choices.set(jid, refuse);
+    const playing = [...this.playbacks].filter((playback) => playback.plays(entry.key));
+    const play = (along?: Playback): Playback => {
+      if (!open) throw new Error(`${jid} no longer waits for ${source.name}`);
+      if (along && !(this.playbacks.has(along) && along.plays(entry.key))) throw new Error(`that does not play ${source.name}`);
+      close();
+      let stream = null;
+      for (const playback of this.playbacks) stream = playback.handOver(jid) ?? stream;
+      const playback = along ?? this.begin(entry);
+      playback.adopt(connection, id, stream);
+      return playback;
+    };
+    if (!this.emit('choose', { jid, source, playing, play, refuse })) refuse();
+    return true;
   }
 
   /** @internal Ends all this room does with other products. */
   async close(): Promise<void> {
-    await Promise.all([this.leave(), this.playback?.stop()]);
+    for (const refuse of [...this.choices.values()]) refuse();
+    await Promise.all([this.leave(), this.stopPlaying()]);
     await this.settle();
   }
 
@@ -172,9 +244,10 @@ export class Room extends EventEmitter<RoomEvents> {
     connection.on('request', (request) => this.answer(connection, request));
     connection.on('notification', (body) => {
       if (this.current?.connection === connection) this.emit('notification', body);
+      if (connection.remote) for (const playback of this.playbacks) playback.pressed(connection.remote, body);
     });
     connection.on('close', () => {
-      this.playback?.closed(connection);
+      for (const playback of this.playbacks) playback.closed(connection);
       if (this.current?.connection === connection) this.finish(this.current);
     });
   }
@@ -259,15 +332,16 @@ export class Room extends EventEmitter<RoomEvents> {
     }
   }
 
-  private async configure(connection: Connection, action: 'Insert' | 'Erase', revision: number, source?: string): Promise<void> {
-    const request = registrationRequest(action, { product: this.product, revision, renderDelayMs: this.renderDelayMs, ...(source ? { source } : {}) });
+  private async configure(connection: Connection, action: 'Insert' | 'Erase', revision: number, sources: SourceEntry[]): Promise<void> {
+    const request = registrationRequest(action, { product: this.product, revision, renderDelayMs: this.renderDelayMs, sources });
     const answer = await connection.request('set', request);
     if (textOf(answer, 'accepted') !== '1') throw new Error(`${connection.remote} did not accept our entry`);
   }
 
   private answer(connection: Connection, request: IncomingRequest): void {
-    if (this.playback?.answer(connection, request)) return;
     const { id, element, body } = request;
+    if (element === 'Connect' && this.choose(connection, request)) return;
+    if (this.playbackFor(connection, request)?.answer(connection, request)) return;
     switch (element) {
       case 'query':
         connection.reply(
@@ -292,7 +366,7 @@ export class Room extends EventEmitter<RoomEvents> {
         return;
       case 'Experiences':
         // What we play ourselves: a product that joins by itself chooses from these. Without an answer it waits, and so does the app.
-        connection.reply(id, `<Experiences xmlns="beocore.player.1"><experienceInfo><list>${this.playback?.offer() ?? ''}</list></experienceInfo></Experiences>`);
+        connection.reply(id, `<Experiences xmlns="beocore.player.1"><experienceInfo><list>${[...this.playbacks].map((playback) => playback.offer()).join('')}</list></experienceInfo></Experiences>`);
         return;
       case 'ConnectRequest':
         if (this.options.listens === false) {
@@ -312,11 +386,19 @@ export class Room extends EventEmitter<RoomEvents> {
     }
   }
 
+  /** The one the product listens to or was invited by; without sources a room plays one thing, and anyone can join that. */
+  private playbackFor({ remote }: Connection, { element, body }: IncomingRequest): Playback | undefined {
+    const all = [...this.playbacks];
+    const key = textOf(body, 'source') ?? textOf(body, 'sourceId') ?? '';
+    const own = element === 'Connect' ? all.find((one) => one.expects(remote ?? '', key)) : all.find((one) => one.has(remote ?? ''));
+    return own ?? (this.options.sources ? undefined : all.at(-1));
+  }
+
   // The invitation can come from any product in the session; the audio is always asked from the leader.
   private async join(invited: Connection | null, leader: string, source: string): Promise<void> {
     let mine: Current | null = null;
     try {
-      await Promise.all([this.leave(), this.playback?.stop()]);
+      await Promise.all([this.leave(), this.stopPlaying()]);
       const connection = invited && leader === invited.remote ? invited : await this.link.connect(leader, this.jid);
       mine = { leader, source, connection, address: connection.address, id: null, sequence: new FpsSequence(), sampleRate: null, first: null, last: null, early: [] };
       this.current = mine;
