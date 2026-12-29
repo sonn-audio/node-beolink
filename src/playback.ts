@@ -11,7 +11,7 @@ import { escapeXml, textOf } from './xml.js';
 const UNKNOWN_DURATION = 1;
 const FRAME = FPS_FORMAT.channels * (FPS_FORMAT.bitDepth / 8);
 /** How far the audio may be from where the packets before it left off. Further is a new start. */
-const JUMP = 20_000_000n;
+const JUMP = 1_500_000n;
 /** A television is off when it is invited, and asks for the audio once it is on: twenty seconds later at most. */
 const JOIN_TIMEOUT = 30_000;
 /** A listener closes its side three seconds after it stepped out. */
