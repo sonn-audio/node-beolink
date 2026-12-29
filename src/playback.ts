@@ -9,7 +9,8 @@ import { escapeXml } from './xml.js';
 const FRAME = FPS_FORMAT.channels * (FPS_FORMAT.bitDepth / 8);
 /** How far the audio may be from where the packets before it left off. Further is a new start. */
 const JUMP = 20_000_000n;
-const ANSWER_TIMEOUT = 8000;
+/** A television is off when it is invited, and asks for the audio once it is on: twenty seconds later at most. */
+const JOIN_TIMEOUT = 30_000;
 /** A listener closes its side three seconds after it stepped out. */
 const LEAVE_TIMEOUT = 6000;
 
@@ -110,7 +111,7 @@ export class Playback extends EventEmitter<PlaybackEvents> {
     const onJoin = (who: string) => who === jid && settle();
     const onEnd = () => settle(new Error('the playback has stopped'));
     const onClose = () => settle(new Error(`${jid} closed the connection`));
-    const timer = setTimeout(() => settle(new Error(`${jid} did not ask for the audio`)), ANSWER_TIMEOUT);
+    const timer = setTimeout(() => settle(new Error(`${jid} did not ask for the audio`)), JOIN_TIMEOUT);
     this.on('join', onJoin);
     this.on('end', onEnd);
     connection.on('close', onClose);

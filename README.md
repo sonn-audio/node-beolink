@@ -92,7 +92,7 @@ await shape.stepLevel(-2);
 |---|---|
 | Finding products, being found | works with real products |
 | Registering, session, audio | works with a BeoSound Core as leader and a BeoVision Eclipse as keeper |
-| Playing to other products | works with a BeoSound Shape and a BeoVision Eclipse; one product at a time so far |
+| Playing to other products | works with a BeoSound Shape and a BeoVision Eclipse; also both at once |
 | Following the PTP clock | works with a real product as master |
 | Several rooms on one address | works; a leader sends one stream to an address, and names only one of the rooms there as listener |
 | Mozart products (Beosound Level, Balance, ...) as leader | not tried; expected to use this same transport for older listeners |
