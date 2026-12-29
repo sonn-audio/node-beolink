@@ -102,7 +102,7 @@ const pcm = (from: number, frames: number) => {
 };
 
 test('a product that is invited gets the audio, on time and whole, until it is let go', async () => {
-  const { room, packets, others, statuses, open, beats, deleted, close } = await house();
+  const { room, packets, others, statuses, open, links, beats, deleted, close } = await house();
   const playback = await room.play({ source: 'Radio <1>' });
   const events: string[] = [];
   playback.on('join', (jid) => events.push(`join ${jid}`));
@@ -127,6 +127,12 @@ test('a product that is invited gets the audio, on time and whole, until it is l
   assert.match(statuses[0]!, /<friendlyName>Radio &lt;1&gt;<\/friendlyName>/);
   assert.ok(statuses[0]!.includes(`<item>${FIRST}</item>`));
 
+  // A television does not come when it is invited: it asks who plays, and joins by itself.
+  const ask = () => links.get(FIRST)!.request('set', '<Experiences xmlns="beocore.player.1"></Experiences>');
+  const offer = await ask();
+  assert.match(offer, /<name>Radio &lt;1&gt;<\/name>.*<item>NONE<\/item>.*<source>music<\/source><jid>1790\.1179011\.90000001@/);
+  assert.ok(offer.includes(`<listener><item>${FIRST}</item>`));
+
   await playback.dismiss(FIRST);
   assert.deepEqual([playback.members, events], [[], [`join ${FIRST}`, `leave ${FIRST}`]]);
   assert.deepEqual(deleted, ['/BeoZone/Zone/ActiveSources/primaryExperience']);
@@ -134,6 +140,7 @@ test('a product that is invited gets the audio, on time and whole, until it is l
   await settle();
   assert.deepEqual([packets.length, open.size], [4, 0]);
   await playback.stop();
+  assert.match(await ask(), /<list><\/list>/);
   await close();
 });
 

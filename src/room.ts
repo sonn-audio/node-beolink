@@ -259,8 +259,8 @@ export class Room extends EventEmitter<RoomEvents> {
         connection.reply(id, '<GetVolumeRange xmlns="beocore.product.1"><range><minimum>0</minimum><maximum>100</maximum></range></GetVolumeRange>');
         return;
       case 'Experiences':
-        // What we play ourselves, which is nothing. Without an answer a leader waits, and so does the app.
-        connection.reply(id, '<Experiences xmlns="beocore.player.1"><experienceInfo><list></list></experienceInfo></Experiences>');
+        // What we play ourselves: a product that joins by itself chooses from these. Without an answer it waits, and so does the app.
+        connection.reply(id, `<Experiences xmlns="beocore.player.1"><experienceInfo><list>${this.playback?.offer() ?? ''}</list></experienceInfo></Experiences>`);
         return;
       case 'ConnectRequest':
         if (this.options.listens === false) {

@@ -66,7 +66,7 @@ const nanoseconds = (frames: number): bigint => BigInt(Math.round((frames / FPS_
 /** Audio from one of our rooms to other products, with the room as leader. */
 export class Playback extends EventEmitter<PlaybackEvents> {
   private readonly source: string;
-  private readonly started = new Date();
+  private readonly lastUsed = new Date().toISOString().replace('Z', '000');
   private readonly listening = new Map<string, Listener>();
   private readonly streams = new Map<string, Stream>();
   private readonly udp: UdpSocket;
@@ -201,6 +201,17 @@ export class Playback extends EventEmitter<PlaybackEvents> {
       this.udp.close();
       this.emit('end');
     })());
+  }
+
+  /** @internal What plays, for a product that looks for something to join. */
+  offer(): string {
+    if (this.stopping) return '';
+    const jid = escapeXml(this.link.jid);
+    return (
+      `<item><source><identifier>TP1</identifier><name>${escapeXml(this.source)}</name><sourceType><type>MUSIC</type></sourceType><category>3</category><inUse>1</inUse><profile></profile><sourceKey></sourceKey><linkable>1</linkable><productFriendlyName>${escapeXml(this.link.name)}</productFriendlyName>` +
+      `<contentProtection><schemeList><item>NONE</item></schemeList></contentProtection><embeddedBinary><schemeList></schemeList></embeddedBinary><uniqueSourceId><source>music</source><jid>${jid}</jid></uniqueSourceId><recommendedIrMapping></recommendedIrMapping></source>` +
+      `<lastUsed>${this.lastUsed}</lastUsed><state>play</state><listener>${this.whoListens()}</listener></item>`
+    );
   }
 
   /** @internal The questions only a leader gets. False for the others. */
@@ -340,11 +351,14 @@ export class Playback extends EventEmitter<PlaybackEvents> {
 
   private experience(): string {
     const jid = escapeXml(this.link.jid);
-    const who = [...this.members.map(escapeXml), jid].map((one) => `<item>${one}</item>`).join('');
     return (
       `<source><id>music:${jid}</id><friendlyName>${escapeXml(this.source)}</friendlyName><sourceType><type>MUSIC</type></sourceType><category>MUSIC</category><inUse>1</inUse><profile></profile><linkable>1</linkable><recommendedIrMapping></recommendedIrMapping>` +
       `<contentProtection><schemeList><item>NONE</item></schemeList></contentProtection><embeddedBinary><schemeList></schemeList></embeddedBinary><product><jid>${jid}</jid><friendlyName>${escapeXml(this.link.name)}</friendlyName></product></source>` +
-      `<lastUsed>${this.started.toISOString().replace('Z', '000')}</lastUsed><state>play</state><listener>${who}</listener>`
+      `<lastUsed>${this.lastUsed}</lastUsed><state>play</state><listener>${this.whoListens()}</listener>`
     );
+  }
+
+  private whoListens(): string {
+    return [...this.members, this.link.jid].map((one) => `<item>${escapeXml(one)}</item>`).join('');
   }
 }
