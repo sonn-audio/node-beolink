@@ -142,6 +142,13 @@ await kitchen.start();
 kitchen.setPlaying({ source: 'turntable', state: 'play', track: { title: 'So What', artist: 'Miles Davis', duration: 562 }, position: 7 });
 ```
 
+A room can also offer the sources of the products themselves, such as the line input of a Core. `await new WebProduct(address).sources()` tells what a product has; those that are `shareable` can be played with `listen`. The product goes over to that source itself when it plays another, and stays silent when it is off:
+
+```ts
+kitchen.setBorrowed([{ jid, name: 'Core', source: { id: 'linein', name: 'Line-In', type: 'LINE IN' } }]);
+kitchen.on('borrow', ({ jid, source }) => room.listen(jid, source.id)); // `room` is a room of a `Beolink`
+```
+
 Give every room a serial number and a port of its own, and keep them: the app did not add a room that took over the number and the port of an earlier one. Stop the publisher after the last room.
 
 ## How far it is
@@ -152,6 +159,7 @@ Give every room a serial number and a port of its own, and keep them: the app di
 | Registering, session, audio | works with a BeoSound Core as leader and a BeoVision Eclipse as keeper |
 | Playing to other products | works with a BeoSound Shape and a BeoVision Eclipse; also both at once |
 | Sources the products choose | tried with a BeoSound Shape and one source at a time: choosing, radio news, next, previous, pause and play; several products at once only in the tests |
+| Playing a source of a product | works with the line input of a BeoSound Core and the radio of a BeoSound Shape |
 | Following the PTP clock | works with a real product as master |
 | Several rooms on one address | works; a leader sends one stream to an address, and names only one of the rooms there as listener |
 | Mozart products (Beosound Level, Balance, ...) as leader | not tried; expected to use this same transport for older listeners |

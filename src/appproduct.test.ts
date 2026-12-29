@@ -95,6 +95,21 @@ test('sources are shown in the app and chosen there', async (t) => {
   assert.deepEqual(chosen, ['radio1', 'off']);
 });
 
+test('the sources of other products stand below those of the room, and are chosen under their own number', async (t) => {
+  const { product, origin } = await room(t);
+  const lineIn = { jid: '3051.1293042.12345678@products.bang-olufsen.com', name: 'Core', source: { id: 'linein', name: 'Line-In', type: 'LINE IN', category: 'MUSIC' } };
+  product.setBorrowed([lineIn]);
+  const { sources } = (await (await fetch(`${origin}/BeoZone/Zone/Sources/`)).json()) as { sources: [string, { borrowed: boolean; product: { friendlyName: string } }][] };
+  assert.deepEqual(sources.map(([id, { borrowed, product: { friendlyName } }]) => [id.split(':')[0], borrowed, friendlyName]), [['linein-turntable', false, 'Keuken'], ['linein-radio1', false, 'Keuken'], ['linein', true, 'Core']]);
+  const chosen: unknown[] = [];
+  product.on('borrow', (one) => chosen.push(one));
+  product.on('source', (one) => chosen.push(one));
+  const id = `linein:${lineIn.jid}`;
+  const answer = await fetch(`${origin}/BeoZone/Zone/ActiveSources`, { method: 'POST', body: JSON.stringify({ primaryExperience: { source: { id } } }) });
+  assert.deepEqual(((await answer.json()) as { activeSources: object }).activeSources, { primary: id, primaryJid: lineIn.jid });
+  assert.deepEqual(chosen, [lineIn]);
+});
+
 test('what plays is followed and controlled as on any product', async (t) => {
   const { product, origin } = await room(t);
   product.setVolume(50);

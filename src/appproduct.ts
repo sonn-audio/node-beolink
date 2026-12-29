@@ -62,6 +62,8 @@ interface AppProductEvents {
   /** A source was chosen in the app. */
   source: [string];
   command: [AppCommand];
+  /** A source of another product was chosen in the app, from those given to `setBorrowed`. */
+  borrow: [AppLeader];
   /** Turned off in the app. */
   off: [];
   /** 0 to 100. */
@@ -93,6 +95,7 @@ export class AppProduct extends EventEmitter<AppProductEvents> {
   private sources: AppSource[];
   private source: AppSource | null = null;
   private leader: AppLeader | null = null;
+  private borrowed: AppLeader[] = [];
   private others: { available: string[]; playing: string[] } = { available: [], playing: [] };
   private track: AppTrack | null = null;
   private state: AppState = 'stop';
@@ -158,6 +161,11 @@ export class AppProduct extends EventEmitter<AppProductEvents> {
   setSources(sources: AppSource[]): void {
     this.sources = sources;
     if (this.source && !sources.some(({ id }) => id === this.source!.id)) this.source = null;
+  }
+
+  /** The sources of other products that can be chosen in the room, below its own, as a product shows those it is linked to. */
+  setBorrowed(borrowed: AppLeader[]): void {
+    this.borrowed = borrowed;
   }
 
   /**
@@ -271,7 +279,7 @@ export class AppProduct extends EventEmitter<AppProductEvents> {
       case '/BeoDevice/credentials/credential':
         return CREDENTIALS;
       case '/BeoZone/Zone/Sources':
-        return { sources: this.sources.map((source) => [this.sourceId(source), this.describe(source)]) };
+        return { sources: [...this.sources.map((source) => [this.sourceId(source), this.describe(source)]), ...this.borrowed.map((one) => [borrowedId(one), this.describeLeader(one)])] };
       case '/BeoZone/Zone/ActiveSources':
         return this.activeSources();
       case '/BeoZone/Zone/Sound/Volume':
@@ -298,6 +306,11 @@ export class AppProduct extends EventEmitter<AppProductEvents> {
     }
     if (path === '/BeoZone/Zone/ActiveSources') {
       const id = asRecord(asRecord(sent['primaryExperience'])['source'])['id'];
+      const borrowed = this.borrowed.find((one) => borrowedId(one) === id);
+      if (borrowed) {
+        this.emit('borrow', borrowed);
+        return { ...this.activeSources(), activeSources: { primary: id, primaryJid: borrowed.jid } };
+      }
       const source = this.sources.find((one) => this.sourceId(one) === id);
       // One that has just gone can still be on the screen. The app hears what plays, not that there is an error.
       if (!source) return this.activeSources();
@@ -373,21 +386,24 @@ export class AppProduct extends EventEmitter<AppProductEvents> {
 
   /** The id of what plays and whose it is, or null. */
   private primary(): { id: string; jid: string } | null {
-    if (this.leader && this.state !== 'stop') return { id: `${this.leader.source.id}:${this.leader.jid}`, jid: this.leader.jid };
+    if (this.leader && this.state !== 'stop') return { id: borrowedId(this.leader), jid: this.leader.jid };
     const source = this.playing();
     return source && { id: this.sourceId(source), jid: this.jid };
   }
 
-  private describeLeader({ jid, name, source }: AppLeader): object {
+  private describeLeader(leader: AppLeader): object {
+    const { jid, name, source } = leader;
+    const id = borrowedId(leader);
     return {
       ...this.describe({ id: source.id, name: source.name ?? source.id }),
-      id: `${source.id}:${jid}`,
+      id,
       sourceType: { type: source.type ?? 'MUSIC' },
       category: source.category ?? 'MUSIC',
       borrowed: true,
       linkable: true,
       product: { jid, friendlyName: name ?? jid.split('@')[0]! },
       jid,
+      _links: { self: { href: `./${encodeURIComponent(id)}` } },
     };
   }
 
@@ -423,7 +439,7 @@ export class AppProduct extends EventEmitter<AppProductEvents> {
   private activeSources(): object {
     const primary = this.primary();
     const experience = this.experience();
-    const _capabilities = { editable: ['id'], value: { id: this.sources.map((one) => this.sourceId(one)) } };
+    const _capabilities = { editable: ['id'], value: { id: [...this.sources.map((one) => this.sourceId(one)), ...this.borrowed.map(borrowedId)] } };
     return {
       primaryExperience: { ...experience, source: { ...asRecord(experience['source']), _capabilities } },
       activeSources: { primary: primary?.id ?? '', primaryJid: primary?.jid ?? '' },
@@ -507,6 +523,8 @@ export class AppProduct extends EventEmitter<AppProductEvents> {
     };
   }
 }
+
+const borrowedId = ({ jid, source }: AppLeader): string => `${source.id}:${jid}`;
 
 type News = [type: string, kind: string, data: object];
 

@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import { readNews, type ProductNews } from './news.js';
+import { readNews, readSources, type ProductNews, type ProductSource } from './news.js';
 
 const PORT = 8080;
 const TIMEOUT = 5000;
@@ -73,6 +73,11 @@ export class WebProduct extends EventEmitter<ProductEvents> {
 
   async command(command: ProductCommand, parameter?: string): Promise<void> {
     await this.request('POST', `${COMMANDS[command]}${parameter ? `/${encodeURIComponent(parameter)}` : ''}`);
+  }
+
+  /** What can be chosen on the product and is its own. What is `shareable`, a room can `listen` to. */
+  async sources(): Promise<ProductSource[]> {
+    return readSources(await (await this.request('GET', 'Sources')).json());
   }
 
   /** Has another product play along with what this one plays, as multiroom in the app does. */

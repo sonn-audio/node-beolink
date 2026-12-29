@@ -83,6 +83,11 @@ export class Beolink {
     return this.discovery.find(jid)?.address;
   }
 
+  /** The jids of the other products on the network. */
+  products(): string[] {
+    return this.discovery.products();
+  }
+
   addRoom(product: Product, options: RoomOptions = {}): Room {
     const room = new Room(
       product,

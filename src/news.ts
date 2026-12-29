@@ -52,17 +52,12 @@ export function readNews(message: unknown, origin: string): ProductNews | null {
     case 'SOURCE': {
       const source = asRecord(asRecord(data.primaryExperience)?.source);
       const primary = text('primary');
+      const jid = pickString(data.primaryJid);
+      const read = source ? readSource(source) : null;
       const name = pickString(source?.friendlyName) ?? pickString(source?.name) ?? pickString(source?.id) ?? findNestedSourceName(data) ?? primary;
-      const type = pickString(asRecord(source?.sourceType)?.type);
-      const category = pickString(source?.category);
-      const schemes = asRecord(source?.contentProtection)?.schemeList;
-      // A line input is the one thing with a label that a room takes; see `LINE_IN` in room.ts.
-      const open = type === 'LINE IN' ? ['NONE', 'PROPRIETARY'] : ['NONE'];
-      const shareable = source?.linkable === true && Array.isArray(schemes) && schemes.length > 0 && schemes.every((scheme) => open.includes(scheme));
-      const jid = pickString(data.primaryJid) ?? pickString(asRecord(source?.product)?.jid);
       return drop<News<'source'>>({
         type: 'source',
-        source: drop<ProductSource>({ name: name ?? undefined, id: primary ?? pickString(source?.id) ?? '', jid: jid ?? undefined, type: type ?? undefined, category: category ?? undefined, product: pickString(asRecord(source?.product)?.friendlyName) ?? undefined, shareable: shareable || undefined, linkable: source?.linkable === true || undefined }),
+        source: drop<ProductSource>({ ...read, name: name ?? undefined, id: primary ?? read?.id ?? '', jid: jid ?? read?.jid }),
         state: playState(text('state')),
         listeners,
       });
@@ -103,6 +98,36 @@ export function readNews(message: unknown, origin: string): ProductNews | null {
     default:
       return null;
   }
+}
+
+function readSource(source: Record<string, unknown>): ProductSource {
+  const product = asRecord(source.product);
+  const type = pickString(asRecord(source.sourceType)?.type) ?? undefined;
+  const schemes = asRecord(source.contentProtection)?.schemeList;
+  // A line input is the one thing with a label that a room takes; see `LINE_IN` in room.ts.
+  const open = type === 'LINE IN' ? ['NONE', 'PROPRIETARY'] : ['NONE'];
+  const shareable = source.linkable === true && Array.isArray(schemes) && schemes.length > 0 && schemes.every((scheme) => open.includes(scheme));
+  return drop<ProductSource>({
+    name: pickString(source.friendlyName) ?? pickString(source.name) ?? undefined,
+    id: pickString(source.id) ?? '',
+    jid: pickString(product?.jid) ?? undefined,
+    type,
+    category: pickString(source.category) ?? undefined,
+    product: pickString(product?.friendlyName) ?? undefined,
+    shareable: shareable || undefined,
+    linkable: source.linkable === true || undefined,
+  });
+}
+
+/** The sources a product has itself and that are in use, without those it borrows, in its own order. */
+export function readSources(answer: unknown): ProductSource[] {
+  const list = asRecord(answer)?.sources;
+  if (!Array.isArray(list)) return [];
+  return list
+    .map((entry) => asRecord(Array.isArray(entry) ? entry[1] : entry))
+    .filter((source) => source !== null && source !== undefined && source.borrowed !== true && source.inUse !== false)
+    .map((source) => readSource(source!))
+    .filter(({ id }) => id !== '');
 }
 
 /** Without the fields that are not there. */

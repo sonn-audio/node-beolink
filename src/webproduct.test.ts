@@ -3,7 +3,7 @@ import { once } from 'node:events';
 import { createServer, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { test } from 'node:test';
-import { readNews, type ProductNews } from './news.js';
+import { readNews, readSources, type ProductNews } from './news.js';
 import { WebProduct } from './webproduct.js';
 
 const ORIGIN = 'http://192.0.2.1:8080';
@@ -43,6 +43,14 @@ test('a source is for others when it is open, or the line input', () => {
   };
   assert.deepEqual([shareable('BEO RADIO', 'NONE'), shareable('LINE IN', 'PROPRIETARY')], [true, true]);
   assert.deepEqual([shareable('SPOTIFY', 'PROPRIETARY'), shareable('LINE IN', 'BLOCK'), shareable('LINE IN', 'NONE', false)], [false, false, false]);
+});
+
+test('the sources of a product are its own that are in use, without those it borrows', () => {
+  const one = (id: string, rest: object = {}) => [`${id}:1.2.3@x`, { id: `${id}:1.2.3@x`, friendlyName: id, sourceType: { type: 'LINE IN' }, category: 'MUSIC', inUse: true, borrowed: false, linkable: true, contentProtection: { schemeList: ['PROPRIETARY'] }, product: { jid: '1.2.3@x', friendlyName: 'Core' }, ...rest }];
+  assert.deepEqual(readSources({ sources: [one('linein'), one('aux', { inUse: false }), one('radio', { borrowed: true })] }), [
+    { name: 'linein', id: 'linein:1.2.3@x', jid: '1.2.3@x', type: 'LINE IN', category: 'MUSIC', product: 'Core', shareable: true, linkable: true },
+  ]);
+  assert.deepEqual(readSources(null), []);
 });
 
 test('a product is followed, over a lost connection, and does what it is asked', async (t) => {
