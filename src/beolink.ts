@@ -86,7 +86,7 @@ export class Beolink {
   addRoom(product: Product, options: RoomOptions = {}): Room {
     const room = new Room(
       product,
-      { connect: (jid, from) => this.connect(jid, from), keeper: () => this.discovery.keeper(), products: () => this.discovery.products(), clock: this.clock, audioPort: this.options.ports?.peerAudio ?? FPS_PORT, webPort: this.options.ports?.peerWeb ?? WEB_PORT },
+      { connect: (jid, from) => this.connect(jid, from), keeper: () => this.discovery.keeper(), products: () => this.discovery.products(), isOurs: (jid) => this.rooms.has(jid), clock: this.clock, audioPort: this.options.ports?.peerAudio ?? FPS_PORT, webPort: this.options.ports?.peerWeb ?? WEB_PORT },
       this.options.renderDelayMs ?? 0,
       options,
     );

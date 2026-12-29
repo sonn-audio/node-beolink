@@ -17,7 +17,7 @@ await room.register();
 
 room.on('session', ({ leader, source }) => {});
 room.on('audio', ({ pcm, playAt, missing }) => {});
-room.on('end', () => {});
+room.on('end', ({ dismissed }) => {}); // dismissed: someone took the room out, the product plays on
 ```
 
 - `address` is your IPv4 address on the network of the products.

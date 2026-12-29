@@ -7,7 +7,7 @@ import { Playback, type PlaybackOptions } from './playback.js';
 import { hostOf, jidOf, type Product } from './product.js';
 import { CONFIGURATION_REQUEST, parseConfiguration, registrationRequest } from './registration.js';
 import { entriesOf, entryOf, type Source, type SourceEntry } from './source.js';
-import { escapeXml, textOf } from './xml.js';
+import { escapeXml, textOf, unescapeXml } from './xml.js';
 
 // What the products of this generation state, in line with the `ver` we announce.
 const FEATURES = ['jid\\20escaping', 'beocore.player.1', 'beocore.tunnel.1', 'beocore.product.1', 'beocore.configuration.1', 'beocore.notifications.1'];
@@ -59,7 +59,8 @@ export interface Choice {
 interface RoomEvents {
   session: [Session];
   audio: [AudioChunk];
-  end: [];
+  /** `dismissed` when someone took the room out, at the product or in the app, while the product plays on. */
+  end: [{ dismissed: boolean }];
   /** The leader turned us away. */
   refused: [Error];
   /** Refused at once when no one listens to this. */
@@ -78,6 +79,8 @@ interface Current extends Session {
   /** The first packet waits for the second: only the time between them tells the rate. */
   first: AudioChunk | null;
   last: FpsPacket | null;
+  /** The leader has named us among its listeners. */
+  listed: boolean;
   /** Audio can come in before the leader has confirmed the session. */
   early: AudioChunk[];
 }
@@ -96,6 +99,7 @@ export interface RoomLink {
   connect(jid: string, from: string): Promise<Connection>;
   keeper(): string | undefined;
   products(): string[];
+  isOurs(jid: string): boolean;
   readonly clock: Clock;
   readonly audioPort: number;
   readonly webPort: number;
@@ -237,26 +241,45 @@ export class Room extends EventEmitter<RoomEvents> {
   }
 
   /** Steps out of the session. */
-  async leave(): Promise<void> {
+  leave(): Promise<void> {
+    return this.stepOut(false);
+  }
+
+  private async stepOut(dismissed: boolean): Promise<void> {
     const { current } = this;
     if (!current) return;
     this.current = null;
     if (!current.id) return;
     await this.signOff(current.connection, current.id).catch(() => undefined); // gone is gone
-    this.emit('end');
+    this.emit('end', { dismissed });
   }
 
   /** @internal */
   attach(connection: Connection): void {
     connection.on('request', (request) => this.answer(connection, request));
     connection.on('notification', (body) => {
-      if (this.current?.connection === connection) this.emit('notification', body);
+      if (this.current?.connection === connection) {
+        this.emit('notification', body);
+        this.readListeners(this.current, body);
+      }
       if (connection.remote) for (const playback of this.playbacks) playback.pressed(connection.remote, body);
     });
     connection.on('close', () => {
       for (const playback of this.playbacks) playback.closed(connection);
       if (this.current?.connection === connection) this.finish(this.current);
     });
+  }
+
+  /**
+   * A leader does not say that it takes us out: it sends no more audio, and names the listeners without us. Of
+   * several rooms on one address it names only one.
+   */
+  private readListeners(current: Current, body: string): void {
+    const list = body.includes('<type>SOURCE_EXPERIENCE_CHANGED</type>') ? /<listener>(.*?)<\/listener>/s.exec(body)?.[1] : undefined;
+    if (!current.id || list === undefined || !body.includes(`<jid>${escapeXml(current.leader)}</jid>`)) return;
+    const named = [...list.matchAll(/<item>([^<]*)<\/item>/g)].map(([, jid]) => unescapeXml(jid!));
+    if (named.includes(this.jid)) current.listed = true;
+    else if (current.listed && !named.some((jid) => this.link.isOurs(jid))) void this.stepOut(true);
   }
 
   /** @internal Asks for the audio again, within the same session. */
@@ -407,7 +430,7 @@ export class Room extends EventEmitter<RoomEvents> {
     try {
       await Promise.all([this.leave(), this.stopPlaying()]);
       const connection = invited && leader === invited.remote ? invited : await this.link.connect(leader, this.jid);
-      mine = { leader, source, connection, address: connection.address, id: null, sequence: new FpsSequence(), sampleRate: null, first: null, last: null, early: [] };
+      mine = { leader, source, connection, address: connection.address, id: null, sequence: new FpsSequence(), sampleRate: null, first: null, last: null, listed: false, early: [] };
       this.current = mine;
       await connection.request(
         'set',
@@ -457,6 +480,6 @@ export class Room extends EventEmitter<RoomEvents> {
   private finish(session: Current): void {
     if (this.current !== session) return;
     this.current = null;
-    if (session.id) this.emit('end');
+    if (session.id) this.emit('end', { dismissed: false });
   }
 }

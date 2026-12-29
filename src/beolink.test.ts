@@ -7,7 +7,7 @@ import { Beolink } from './beolink.js';
 import type { Clock } from './clock.js';
 import { Connection } from './connection.js';
 import type { Discovery } from './discovery.js';
-import type { AudioChunk } from './room.js';
+import type { AudioChunk, Room } from './room.js';
 import type { Source } from './source.js';
 import { textOf } from './xml.js';
 
@@ -191,6 +191,30 @@ test('a leader that goes away ends the session', async () => {
   leader.close();
   await ended;
   assert.equal(room.session, null);
+  await close();
+});
+
+test('a room the leader no longer names was taken out, unless it names another of ours', async () => {
+  const { beolink, play, close } = await house();
+  const [room, other] = ['90000003', '90000004'].map((serial) => beolink.addRoom({ name: serial, serial })) as [Room, Room];
+  await room.register();
+  const leader = await play(room.jid, 1);
+  leader.invite();
+  await once(room, 'session');
+  const ends: unknown[] = [];
+  room.on('end', (end) => ends.push(end));
+  const names = async (...jids: string[]) => {
+    const listener = [...jids, LEADER].map((jid) => `<item>${jid}</item>`).join('');
+    leader.connection.notify(`<_notification><NOTIFICATION><type>SOURCE_EXPERIENCE_CHANGED</type><data><primaryExperience><source><product><jid>${LEADER}</jid></product></source><listener>${listener}</listener></primaryExperience></data></NOTIFICATION></_notification>`);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  };
+  await names(); // from before we came
+  await names(room.jid);
+  await names(other.jid);
+  assert.deepEqual(ends, []);
+  await names();
+  assert.deepEqual([ends, room.session], [[{ dismissed: true }], null]);
+  leader.close();
   await close();
 });
 
