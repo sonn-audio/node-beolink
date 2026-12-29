@@ -48,6 +48,13 @@ export interface AppTrack {
   duration?: number;
 }
 
+/** What another product plays, when the room plays along with it. */
+export interface AppLeader {
+  jid: string;
+  name?: string;
+  source: { id: string; name?: string; type?: string; category?: string };
+}
+
 export type AppState = 'play' | 'pause' | 'stop';
 export type AppCommand = 'play' | 'pause' | 'stop' | 'next' | 'previous';
 
@@ -81,6 +88,7 @@ export class AppProduct extends EventEmitter<AppProductEvents> {
   private server: Server | null = null;
   private sources: AppSource[];
   private source: AppSource | null = null;
+  private leader: AppLeader | null = null;
   private track: AppTrack | null = null;
   private state: AppState = 'stop';
   private position = 0;
@@ -145,13 +153,17 @@ export class AppProduct extends EventEmitter<AppProductEvents> {
     if (this.source && !sources.some(({ id }) => id === this.source!.id)) this.source = null;
   }
 
-  /** What plays now. `source` is the id of a source given before, or null for something else. */
-  setPlaying({ source, state, track, position }: { source: string | null; state: AppState; track?: AppTrack | null; position?: number }): void {
+  /**
+   * What plays now. `source` is the id of a source given before, or null for something else. `leader` is the product
+   * the room plays along with.
+   */
+  setPlaying({ source, state, track, position, leader }: { source: string | null; state: AppState; track?: AppTrack | null; position?: number; leader?: AppLeader | null }): void {
     const chosen = this.sources.find(({ id }) => id === source) ?? null;
     const started = this.state === 'stop' && state !== 'stop';
-    const changed = chosen?.id !== this.source?.id || started || (state === 'stop' && this.state !== 'stop');
+    const changed = chosen?.id !== this.source?.id || started || (state === 'stop' && this.state !== 'stop') || JSON.stringify(leader ?? null) !== JSON.stringify(this.leader);
     const sameTrack = JSON.stringify(track ?? null) === JSON.stringify(this.track);
     this.source = chosen;
+    this.leader = leader ?? null;
     this.state = state;
     this.track = track ?? null;
     this.position = position ?? 0;
@@ -333,24 +345,45 @@ export class AppProduct extends EventEmitter<AppProductEvents> {
     return this.state === 'stop' ? null : (this.source ?? { id: 'music', name: this.options.name });
   }
 
+  /** The id of what plays and whose it is, or null. */
+  private primary(): { id: string; jid: string } | null {
+    if (this.leader && this.state !== 'stop') return { id: `${this.leader.source.id}:${this.leader.jid}`, jid: this.leader.jid };
+    const source = this.playing();
+    return source && { id: this.sourceId(source), jid: this.jid };
+  }
+
+  private describeLeader({ jid, name, source }: AppLeader): object {
+    return {
+      ...this.describe({ id: source.id, name: source.name ?? source.id }),
+      id: `${source.id}:${jid}`,
+      sourceType: { type: source.type ?? 'MUSIC' },
+      category: source.category ?? 'MUSIC',
+      borrowed: true,
+      linkable: true,
+      product: { jid, friendlyName: name ?? jid.split('@')[0]! },
+      jid,
+    };
+  }
+
   private experience(): Record<string, unknown> {
     const source = this.playing();
     if (!source) return { source: {} };
+    const listeners = this.leader ? [this.leader.jid, this.jid] : [this.jid];
     return {
-      source: this.describe(source),
-      listenerList: { listener: [{ jid: this.jid, _links: { '/relation/delete': { href: `./primaryExperience/?jid=${encodeURIComponent(this.jid)}` } } }] },
+      source: this.leader ? this.describeLeader(this.leader) : this.describe(source),
+      listenerList: { listener: listeners.map((jid) => ({ jid, _links: { '/relation/delete': { href: `./primaryExperience/?jid=${encodeURIComponent(jid)}` } } })) },
       state: this.state,
       _links: { '/relation/delete': { href: './primaryExperience' } },
     };
   }
 
   private activeSources(): object {
-    const source = this.playing();
+    const primary = this.primary();
     const experience = this.experience();
     const _capabilities = { editable: ['id'], value: { id: this.sources.map((one) => this.sourceId(one)) } };
     return {
       primaryExperience: { ...experience, source: { ...asRecord(experience['source']), _capabilities } },
-      activeSources: { primary: source ? this.sourceId(source) : '', primaryJid: source ? this.jid : '' },
+      activeSources: { primary: primary?.id ?? '', primaryJid: primary?.jid ?? '' },
     };
   }
 
@@ -359,8 +392,8 @@ export class AppProduct extends EventEmitter<AppProductEvents> {
   }
 
   private sourceNews(): News {
-    const source = this.playing();
-    return ['SOURCE', 'source', source ? { primary: this.sourceId(source), primaryJid: this.jid, primaryExperience: this.experience() } : {}];
+    const primary = this.primary();
+    return ['SOURCE', 'source', primary ? { primary: primary.id, primaryJid: primary.jid, primaryExperience: this.experience() } : {}];
   }
 
   private trackNews(): News {

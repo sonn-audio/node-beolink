@@ -9,5 +9,5 @@ export { MdnsDiscovery, type Discovery } from './discovery.js';
 export { FPS_FORMAT, parseFps, type FpsPacket } from './fps.js';
 export type { IncomingRequest } from './connection.js';
 export { PtpClock, type Clock, type ClockState } from './clock.js';
-export { AppProduct, type AppCommand, type AppProductOptions, type AppSource, type AppState, type AppTrack } from './appproduct.js';
+export { AppProduct, type AppCommand, type AppLeader, type AppProductOptions, type AppSource, type AppState, type AppTrack } from './appproduct.js';
 export type { Publisher, Service } from './discovery.js';

@@ -136,3 +136,20 @@ test('a question without an answer is told, and too much is refused', async (t) 
   assert.deepEqual(unknown, [{ method: 'GET', path: '/BeoHome/trigger' }]);
   assert.equal((await fetch(`${origin}/BeoZone/Zone/ActiveSources`, { method: 'POST', body: 'x'.repeat(70_000) }).catch(() => ({ status: 413 }))).status, 413);
 });
+
+test('a room that plays along shows what the other product plays, and whose it is', async (t) => {
+  const { product, origin } = await room(t);
+  const leader = { jid: '3051.1293042.90000009@products.bang-olufsen.com', name: 'Zolder', source: { id: 'beoradio', name: 'B&O Radio', type: 'BEO RADIO', category: 'RADIO' } };
+  type Active = { primaryExperience: { source: { id?: string; friendlyName?: string; product?: object }; listenerList?: { listener: { jid: string }[] } }; activeSources: { primary: string; primaryJid: string } };
+  const active = async () => (await (await fetch(`${origin}/BeoZone/Zone/ActiveSources/`)).json()) as Active;
+  product.setPlaying({ source: null, state: 'play', leader });
+  const { primaryExperience, activeSources } = await active();
+  assert.deepEqual(activeSources, { primary: `beoradio:${leader.jid}`, primaryJid: leader.jid });
+  assert.equal(primaryExperience.source.friendlyName, 'B&O Radio');
+  assert.deepEqual(primaryExperience.source.product, { jid: leader.jid, friendlyName: 'Zolder' });
+  assert.deepEqual(primaryExperience.listenerList!.listener.map(({ jid }) => jid), [leader.jid, product.jid]);
+  product.setPlaying({ source: 'radio1', state: 'play' });
+  assert.equal((await active()).activeSources.primaryJid, product.jid);
+  product.setPlaying({ source: null, state: 'stop', leader });
+  assert.deepEqual((await active()).activeSources, { primary: '', primaryJid: '' });
+});
