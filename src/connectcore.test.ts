@@ -286,3 +286,20 @@ test('without speakers there is no page about them', async (t) => {
   const { api } = await core(t);
   for (const page of ['output/speakers', 'sound/speakergroup', 'sound/speakergroup/active']) assert.equal((await fetch(`${api}/${page}`)).status, 404, page);
 });
+
+test('the four buttons of the app have a text, also when there is less to choose', async (t) => {
+  const { product, get, send } = await core(t);
+  const presets = await get('setup/presets');
+  assert.deepEqual(Object.keys(presets), ['1', '2', '3', '4'], 'with less than four the app shows no text at all');
+  assert.deepEqual(Object.values(presets).map(({ title, source }: Json) => [title, source]), [
+    ['BeoSound 9000', { value: 'classicsAdapter' }],
+    ['Platenspeler', { value: 'lineIn' }],
+    ['', { value: 'unknown' }],
+    ['', { value: 'unknown' }],
+  ]);
+  const chosen: string[] = [];
+  product.on('source', (id) => chosen.push(id));
+  assert.equal(await send('POST', 'playback/preset/2/trigger'), 200);
+  assert.equal(await send('POST', 'playback/preset/3/trigger'), 404);
+  assert.deepEqual(chosen, ['turntable']);
+});

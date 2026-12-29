@@ -14,6 +14,7 @@ const CHANGER = 'classicsAdapter';
 const DISC = `${CHANGER}://CD/`;
 /** The app opens the changer for exactly this many. */
 const DISCS = [1, 2, 3, 4, 5, 6];
+const BUTTONS = [1, 2, 3, 4];
 /** Shown whatever comes after it. The app leaves out most other kinds. */
 const INPUT = 'lineIn://';
 
@@ -297,11 +298,18 @@ export class ConnectCore extends AppProduct {
     return Object.fromEntries([[root, top], ...rest]);
   }
 
-  /** The buttons one to four of the app. */
-  private presets(): Record<string, { content: { contentUri: string } }> {
+  /** The buttons one to four of the app. It shows what is under them only when it gets all four. */
+  private presets(): object {
     return Object.fromEntries(
-      this.menuItems().slice(0, 4).map((item, index) => [String(index + 1), { name: `Preset${index + 1}`, title: item.name, source: item.kind, content: this.content(item), actionList: [{ type: 'triggerContent', contentId: item.uri }] }]),
-    ) as Record<string, { content: { contentUri: string } }>;
+      BUTTONS.map((button) => {
+        const item = this.menuItems()[button - 1];
+        const shared = { id: String(button), name: `Preset${button}`, sceneList: [] };
+        if (!item) return [button, { ...shared, title: '', source: { value: 'unknown' }, actionList: [] }];
+        // Not the name the app gives the changer itself.
+        const title = item.kind === CHANGER ? (this.changer()?.name ?? item.name) : item.name;
+        return [button, { ...shared, title, source: { value: item.kind }, content: this.content(item), actionList: [{ type: 'triggerContent', contentId: item.uri }] }];
+      }),
+    );
   }
 
   /** Undefined when there is no such page, null for one without content. */
@@ -381,7 +389,7 @@ export class ConnectCore extends AppProduct {
     const [, chosen] = /^playback\/sources\/active\/(.+)$/.exec(page) ?? /^content\/(.+)\/trigger$/.exec(page) ?? (method === 'POST' ? (/^content-trigger\/(.+)$/.exec(page) ?? []) : []);
     if (chosen) return [this.choose(chosen) ? 200 : 404, {}];
     const preset = /^playback\/preset\/(\d+)\/trigger$/.exec(page)?.[1];
-    if (preset) return [this.choose(this.presets()[preset]?.content.contentUri ?? '') ? 200 : 404, {}];
+    if (preset) return [this.choose(this.menuItems()[Number(preset) - 1]?.uri ?? '') ? 200 : 404, {}];
 
     if (/^sound\/volume(\/(level|mute))?$/.test(page)) {
       const level = asRecord(sent['level'])['level'] ?? sent['level'];
