@@ -22,10 +22,20 @@ room.on('end', () => {});
 
 - `address` is your IPv4 address on the network of the products.
 - `serial` is eight digits, made up and stable. Never use the serial number of a real product.
-- `pcm` is 44.1 kHz, 16 bit, stereo, little endian. It arrives about two seconds early.
+- `pcm` is 16 bit, stereo, little endian. It arrives about two seconds early.
+- `sampleRate` is that of what the product plays: 44100 for most music, 48000 for the radio of a BeoVision Eclipse. It can change when the source does.
 - `playAt` is when the first frame should sound, on your own `process.hrtime.bigint()`. It is null while the clock of the products is not known, in the first seconds after `start`.
 - `presentationTime` is the same moment on the clock of the products.
 - `missing` is the number of packets lost right before this one.
+
+A room can also listen along without being invited. The product plays on:
+
+```ts
+await room.listen('3051.1293042.12345678@products.bang-olufsen.com', 'beoradio');
+await room.leave();
+```
+
+Take the product and the source from the `source` news of a `WebProduct` (below): `jid`, and `id` up to the colon. Only a source with `shareable` is meant for others; one with content protection is not.
 
 To play from a room to other products:
 
@@ -40,7 +50,7 @@ await playback.dismiss('2797.1293039.12345678@products.bang-olufsen.com');
 await playback.stop();
 ```
 
-- `pcm` is in the same format, in pieces of any size. `playAt` is on `process.hrtime.bigint()`; give the audio about two seconds early.
+- `pcm` is 44.1 kHz, 16 bit, stereo, little endian, in pieces of any size. `playAt` is on `process.hrtime.bigint()`; give the audio about two seconds early.
 - A piece that does not follow the one before it (more than 20 ms off) starts anew.
 - `dismiss` asks the product to step out over its web interface (TCP 8080), and only when it still plays from this room.
 - `nowPlaying` tells the products the track and the position in seconds. Call it every second; leave `duration` out for radio.

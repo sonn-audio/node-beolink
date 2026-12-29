@@ -5,6 +5,7 @@ export const FPS_PORT = 1234;
 export const FPS_FORMAT = { sampleRate: 44_100, channels: 2, bitDepth: 16 } as const;
 
 const HEADER = 32;
+const FRAME_BYTES = 4;
 const MAGIC = 0x1234;
 // Bytes 4 to 7 are not known. The first two were 1 and later 2 from the same product with the same kind of audio, the
 // last two 0x1100, 0x2100 or 0x0900. So nothing is read from them: audio is what is longer than the header.
@@ -53,6 +54,15 @@ export function startPacket(sequence: number): Buffer {
   data.writeUInt16BE(sequence, 2);
   data.writeUInt32BE(0x00020200, 4);
   return data;
+}
+
+const RATES = [44_100, 48_000, 32_000, 88_200, 96_000];
+
+/** The rate of a stream, from how far apart the moments of two packets are that follow each other. Null when it cannot be told. */
+export function rateOf(first: FpsPacket, second: FpsPacket): number | null {
+  const between = Number(second.presentationTime - first.presentationTime);
+  const rate = (first.pcm.length / FRAME_BYTES / between) * 1e9;
+  return RATES.find((known) => Math.abs(rate / known - 1) < 0.005) ?? null;
 }
 
 /** Puts the packets of one stream in order: counts what is missing, drops what is double or late. */

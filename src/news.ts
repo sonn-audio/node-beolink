@@ -14,6 +14,8 @@ export interface ProductSource {
   type?: string;
   /** Such as `MUSIC` or `RADIO`. */
   category?: string;
+  /** Whether other rooms may listen along: the product offers it to them, and its sound is not protected. */
+  shareable?: boolean;
 }
 
 export type ProductNews =
@@ -45,10 +47,12 @@ export function readNews(message: unknown, origin: string): ProductNews | null {
       const name = pickString(source?.friendlyName) ?? pickString(source?.name) ?? pickString(source?.id) ?? findNestedSourceName(data) ?? primary;
       const type = pickString(asRecord(source?.sourceType)?.type);
       const category = pickString(source?.category);
+      const schemes = asRecord(source?.contentProtection)?.schemeList;
+      const shareable = source?.linkable === true && Array.isArray(schemes) && schemes.length > 0 && schemes.every((scheme) => scheme === 'NONE');
       const jid = pickString(data.primaryJid) ?? pickString(asRecord(source?.product)?.jid);
       return drop<News<'source'>>({
         type: 'source',
-        source: drop<ProductSource>({ name: name ?? undefined, id: primary ?? pickString(source?.id) ?? '', jid: jid ?? undefined, type: type ?? undefined, category: category ?? undefined }),
+        source: drop<ProductSource>({ name: name ?? undefined, id: primary ?? pickString(source?.id) ?? '', jid: jid ?? undefined, type: type ?? undefined, category: category ?? undefined, shareable: shareable || undefined }),
         state: playState(text('state')),
       });
     }

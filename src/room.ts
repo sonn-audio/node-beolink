@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import type { Clock } from './clock.js';
 import type { Connection, IncomingRequest } from './connection.js';
-import { FpsSequence, type FpsPacket } from './fps.js';
+import { FPS_FORMAT, FpsSequence, rateOf, type FpsPacket } from './fps.js';
 import { Playback, type PlaybackOptions } from './playback.js';
 import { hostOf, jidOf, type Product } from './product.js';
 import { CONFIGURATION_REQUEST, parseConfiguration, registrationRequest } from './registration.js';
@@ -24,6 +24,8 @@ export interface AudioChunk extends FpsPacket {
   missing: number;
   /** When the first frame should sound on our own clock, `process.hrtime.bigint()`. Null while the clock is not known. */
   playAt: bigint | null;
+  /** Frames a second: that of what the product plays, so it can change from one source to the next. */
+  sampleRate: number;
 }
 
 export interface Volume {
@@ -47,6 +49,10 @@ interface Current extends Session {
   connection: Connection;
   id: string | null;
   sequence: FpsSequence;
+  sampleRate: number | null;
+  /** The first packet waits for the second: only the time between them tells the rate. */
+  first: AudioChunk | null;
+  last: FpsPacket | null;
   /** Audio can come in before the leader has confirmed the session. */
   early: AudioChunk[];
 }
@@ -141,6 +147,16 @@ export class Room extends EventEmitter<RoomEvents> {
     await this.settle();
   }
 
+  /**
+   * Listens along with what a product plays, without being invited. `leader` and `source` are those of its source:
+   * a product that listens itself names the one it listens to. Ends what this room plays. The product plays on.
+   */
+  async listen(leader: string, source: string): Promise<Session> {
+    await this.join(null, leader, source);
+    if (!this.session) throw new Error('the session has ended');
+    return this.session;
+  }
+
   /** Steps out of the session. */
   async leave(): Promise<void> {
     const { current } = this;
@@ -191,7 +207,21 @@ export class Room extends EventEmitter<RoomEvents> {
     if (!current.sequence.started && playAt !== null && playAt < process.hrtime.bigint()) return;
     const missing = current.sequence.next(packet.sequence);
     if (missing === null) return;
-    const chunk = { ...packet, missing, playAt };
+    const { last } = current;
+    current.last = packet;
+    if (last && !missing) current.sampleRate = rateOf(last, packet) ?? current.sampleRate;
+    const chunk = { ...packet, missing, playAt, sampleRate: current.sampleRate ?? FPS_FORMAT.sampleRate };
+    if (!last) {
+      current.first = chunk;
+      return;
+    }
+    const { first } = current;
+    current.first = null;
+    if (first) this.hand(current, { ...first, sampleRate: chunk.sampleRate });
+    this.hand(current, chunk);
+  }
+
+  private hand(current: Current, chunk: AudioChunk): void {
     if (current.id) this.emit('audio', chunk);
     else if (current.early.length < 200) current.early.push(chunk);
   }
@@ -270,7 +300,7 @@ export class Room extends EventEmitter<RoomEvents> {
           return;
         }
         connection.reply(id, '<ConnectRequest xmlns="beocore.player.1"><connected>1</connected></ConnectRequest>');
-        void this.join(connection, textOf(body, 'jid') ?? connection.remote ?? '', textOf(body, 'source') ?? '');
+        this.join(connection, textOf(body, 'jid') ?? connection.remote ?? '', textOf(body, 'source') ?? '').catch((error: Error) => this.emit('refused', error));
         return;
       case 'Disconnect':
         connection.reply(id, '<Disconnect xmlns="beocore.player.1"></Disconnect>');
@@ -283,12 +313,12 @@ export class Room extends EventEmitter<RoomEvents> {
   }
 
   // The invitation can come from any product in the session; the audio is always asked from the leader.
-  private async join(invited: Connection, leader: string, source: string): Promise<void> {
+  private async join(invited: Connection | null, leader: string, source: string): Promise<void> {
     let mine: Current | null = null;
     try {
       await Promise.all([this.leave(), this.playback?.stop()]);
-      const connection = leader === invited.remote ? invited : await this.link.connect(leader, this.jid);
-      mine = { leader, source, connection, address: connection.address, id: null, sequence: new FpsSequence(), early: [] };
+      const connection = invited && leader === invited.remote ? invited : await this.link.connect(leader, this.jid);
+      mine = { leader, source, connection, address: connection.address, id: null, sequence: new FpsSequence(), sampleRate: null, first: null, last: null, early: [] };
       this.current = mine;
       await connection.request(
         'set',
@@ -302,7 +332,7 @@ export class Room extends EventEmitter<RoomEvents> {
     } catch (error) {
       if (mine && this.current !== mine) return;
       this.current = null;
-      this.emit('refused', error as Error);
+      throw error;
     }
   }
 
