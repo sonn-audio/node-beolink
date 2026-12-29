@@ -5,11 +5,18 @@ import { createHash } from 'node:crypto';
 import type { Publisher, Service } from './discovery.js';
 import { jidOf, macOf } from './product.js';
 
-/** A BeoSound Core. */
-const TYPE = '3051';
-const ITEM = '1293042';
-const MODEL = 'EZ3';
-const SOFTWARE = '6.5.58120.11794462';
+/** Which product a room is to the app. */
+export interface AppModel {
+  type: string;
+  item: string;
+  /** The code the products know it by. */
+  code: string;
+  host: string;
+  family: string;
+  software: string;
+}
+
+const BEOSOUND_CORE: AppModel = { type: '3051', item: '1293042', code: 'EZ3', host: 'BeoSound-Core', family: 'core', software: '6.5.58120.11794462' };
 /** The top of the scale of a product. */
 const MAXIMUM = 90;
 const BEAT = 5000;
@@ -40,6 +47,8 @@ export interface AppSource {
   /** Letters, digits, - and _. */
   id: string;
   name: string;
+  /** A CD changer: the app shows its six discs. Only on a `ConnectCore`, and for one source of it. */
+  discs?: boolean;
 }
 
 export interface AppTrack {
@@ -52,6 +61,9 @@ export interface AppTrack {
   duration?: number;
   /** The name of the station, for radio that also tells what is on. */
   station?: string;
+  /** Of a CD changer: the disc, and the track on it. */
+  disc?: number;
+  number?: number;
 }
 
 /** What another product plays, when the room plays along with it. */
@@ -100,6 +112,8 @@ interface AppProductEvents {
   join: [jid: string];
   /** Takes the product with this jid out. */
   leave: [jid: string];
+  /** A disc was chosen in the app, of the source with this id. Only for a `ConnectCore`. */
+  disc: [source: string, disc: number];
   /** The app asked for something there is no answer to. */
   unhandled: [{ method: string; path: string }];
 }
@@ -121,7 +135,7 @@ const QUEUE_PAGE = 200;
 const QUEUE_PATH = '/BeoZone/Zone/PlayQueue';
 const REPEAT = { off: 'off', all: 'repeatAll', one: 'repeatCurrentItem' };
 
-const asRecord = (value: unknown): Record<string, unknown> => (value && typeof value === 'object' ? (value as Record<string, unknown>) : {});
+export const asRecord = (value: unknown): Record<string, unknown> => (value && typeof value === 'object' ? (value as Record<string, unknown>) : {});
 
 /**
  * A room of ours as a product in the B&O app: found there, added there, and controlled from there. It stands on
@@ -129,59 +143,52 @@ const asRecord = (value: unknown): Record<string, unknown> => (value && typeof v
  */
 export class AppProduct extends EventEmitter<AppProductEvents> {
   readonly jid: string;
-  private readonly host: string;
-  private readonly mac: string;
-  private readonly services: Service[];
+  protected readonly host: string;
+  protected readonly mac: string;
+  protected readonly services: Service[];
   private readonly ears = new Set<ServerResponse>();
   private server: Server | null = null;
-  private sources: AppSource[];
-  private source: AppSource | null = null;
-  private leader: AppLeader | null = null;
-  private borrowed: AppLeader[] = [];
-  private others: { available: string[]; playing: string[] } = { available: [], playing: [] };
-  private track: AppTrack | null = null;
-  private state: AppState = 'stop';
-  private kind: AppKind = 'music';
+  protected sources: AppSource[];
+  protected source: AppSource | null = null;
+  protected leader: AppLeader | null = null;
+  protected borrowed: AppLeader[] = [];
+  protected others: { available: string[]; playing: string[] } = { available: [], playing: [] };
+  protected track: AppTrack | null = null;
+  protected state: AppState = 'stop';
+  protected kind: AppKind = 'music';
   private standby: NodeJS.Timeout | null = null;
   /** The place in the queue of what plays, or null without a queue. */
   private item: string | null = null;
   private revision = 1;
-  private position = 0;
+  protected position = 0;
   /** When what plays began, as the products write it. */
   private since = '';
-  private level = 0;
-  private muted = false;
+  protected level = 0;
+  protected muted = false;
   private checking = false;
   private check: NodeJS.Timeout | null = null;
   private count = 0;
 
-  constructor(private readonly options: AppProductOptions) {
+  constructor(protected readonly options: AppProductOptions, protected readonly model: AppModel = BEOSOUND_CORE) {
     super();
     const { name, serial, port } = options;
-    this.jid = jidOf({ name, serial, type: TYPE, item: ITEM });
-    this.host = `BeoSound-Core-${serial}.local`;
+    this.jid = jidOf({ name, serial, type: model.type, item: model.item });
+    this.host = `${model.host}-${serial}.local`;
     this.mac = macOf({ name, serial });
     this.sources = options.sources ?? [];
     const services = 'BeoInput,BeoNotify,BeoZone,BeoDevice,BeoContent,BeoHome,BeoSecurity';
     this.services = [
-      { name, type: '_beoremote._tcp', host: this.host, port, text: { assoc: '', item: ITEM, jid: this.jid, mac: this.mac, name, productType: MODEL, services, type: TYPE } },
+      { name, type: '_beoremote._tcp', host: this.host, port, text: { assoc: '', item: model.item, jid: this.jid, mac: this.mac, name, productType: model.code, services, type: model.type } },
       { name, type: '_beo_settings._tcp', host: this.host, port },
     ];
   }
 
   async start(): Promise<void> {
     if (this.server) return;
-    const server = createServer((request, response) => void this.answer(request, response));
-    server.on('clientError', (error: Error & { rawPacket?: Buffer }, socket) => this.answerPing(error.rawPacket, socket));
+    const server = this.webServer();
     this.server = server;
     try {
-      await new Promise<void>((resolve, reject) => {
-        server.once('error', reject);
-        server.listen(this.options.port, this.options.address, () => {
-          server.off('error', reject);
-          resolve();
-        });
-      });
+      await listen(server, this.options.port, this.options.address);
       await this.options.publisher.start();
     } catch (error) {
       await this.stop();
@@ -199,11 +206,7 @@ export class AppProduct extends EventEmitter<AppProductEvents> {
     if (this.check) clearTimeout(this.check);
     this.check = null;
     this.checking = false;
-    if (!server.listening) return;
-    await new Promise<void>((resolve) => {
-      server.close(() => resolve());
-      server.closeAllConnections();
-    });
+    await shut(server);
   }
 
   setSources(sources: AppSource[]): void {
@@ -247,7 +250,12 @@ export class AppProduct extends EventEmitter<AppProductEvents> {
     if (this.queued() && (changed || queued !== (item !== null) || (item === null && !sameTrack))) this.queueChanged();
     this.tell(this.progressNews());
     if (state !== 'stop') this.stayOn();
-    else if (stopped) this.standby = setTimeout(() => this.tell(['SHUTDOWN', 'device', { reason: 'standby' }]), this.options.standbyMs ?? STANDBY_MS).unref();
+    else if (stopped) this.standby = setTimeout(() => this.wentOff(), this.options.standbyMs ?? STANDBY_MS).unref();
+  }
+
+  protected wentOff(): void {
+    this.standby = null;
+    this.tell(['SHUTDOWN', 'device', { reason: 'standby' }]);
   }
 
   /** To be called when something in the queue changed. The app then reads it again. */
@@ -268,7 +276,7 @@ export class AppProduct extends EventEmitter<AppProductEvents> {
     return (whole && queue(whole.current, 1)?.items[0]?.id) ?? null;
   }
 
-  private stayOn(): void {
+  protected stayOn(): void {
     if (this.standby) clearTimeout(this.standby);
     this.standby = null;
   }
@@ -281,14 +289,27 @@ export class AppProduct extends EventEmitter<AppProductEvents> {
     this.tell(this.volumeNews());
   }
 
+  protected webServer(): Server {
+    const server = createServer((request, response) => void this.answer(request, response));
+    return server.on('clientError', (error: Error & { rawPacket?: Buffer }, socket) => this.answerPing(error.rawPacket, socket));
+  }
+
   /** Before it adds a product, the app sees whether it is there, in lines that end in a bare LF. Node refuses those. */
   private answerPing(packet: Buffer | undefined, socket: Duplex): void {
     if (!socket.writable) {
       socket.destroy();
       return;
     }
-    const ping = /^GET \/Ping[ ?]/.test(packet?.toString('latin1', 0, 32) ?? '');
-    socket.end(`HTTP/1.1 ${ping ? '200 OK' : '400 Bad Request'}\r\nConnection: close\r\nDevice-Jid: ${this.jid}\r\nContent-Length: 0\r\n\r\n`);
+    const [, page] = /^GET (\/[^ ?\r\n]*)/.exec(packet?.toString('latin1', 0, 128) ?? '') ?? [];
+    const answer = page === undefined ? undefined : this.ping(page);
+    const text = answer ? JSON.stringify(answer) : '';
+    const type = answer ? 'Content-Type: application/json\r\n' : '';
+    socket.end(`HTTP/1.1 ${answer === undefined ? '400 Bad Request' : '200 OK'}\r\nConnection: close\r\n${type}Device-Jid: ${this.jid}\r\nContent-Length: ${Buffer.byteLength(text)}\r\n\r\n${text}`);
+  }
+
+  /** What is answered to a question with bare line ends: undefined to none, null without content. */
+  protected ping(page: string): object | null | undefined {
+    return page === '/Ping' ? null : undefined;
   }
 
   private async answer(request: IncomingMessage, response: ServerResponse): Promise<void> {
@@ -311,10 +332,14 @@ export class AppProduct extends EventEmitter<AppProductEvents> {
       this.follow(response);
       return;
     }
-    const answer = method === 'GET' ? this.page(path, new URLSearchParams(query)) : this.change(method, path, body, new URLSearchParams(query));
-    if (answer === undefined) this.emit('unhandled', { method, path });
-    const text = answer === null ? '' : JSON.stringify(answer ?? {});
-    response.writeHead(answer === undefined ? 404 : 200, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(text) }).end(text);
+    const [status, answer] = this.reply(method, path, body, new URLSearchParams(query));
+    if (status === 404) this.emit('unhandled', { method, path });
+    if (status === 204) {
+      response.writeHead(status).end();
+      return;
+    }
+    const text = answer === null ? '' : JSON.stringify(answer);
+    response.writeHead(status, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(text) }).end(text);
   }
 
   /**
@@ -347,6 +372,11 @@ export class AppProduct extends EventEmitter<AppProductEvents> {
   private line([type, kind, data]: News): string {
     const timestamp = new Date().toISOString().replace('Z', '000');
     return `${JSON.stringify({ notification: { id: ++this.count, timestamp, type, kind, data } })}\r\n\r\n`;
+  }
+
+  protected reply(method: string, path: string, body: string, query: URLSearchParams): Reply {
+    const answer = method === 'GET' ? this.page(path, query) : this.change(method, path, body, query);
+    return answer === undefined ? [404, {}] : [200, answer];
   }
 
   /** Undefined when there is no such page, null for one without content. */
@@ -535,7 +565,7 @@ export class AppProduct extends EventEmitter<AppProductEvents> {
   }
 
   /** What plays that was not chosen in the app still has to be something. */
-  private playing(): AppSource | null {
+  protected playing(): AppSource | null {
     return this.state === 'stop' ? null : (this.source ?? { id: 'music', name: this.options.name });
   }
 
@@ -663,15 +693,16 @@ export class AppProduct extends EventEmitter<AppProductEvents> {
 
   private device(): object {
     const { serial } = this.options;
+    const { type, item, code, family, software } = this.model;
     const profile = (name: string, path = name) => ({ name: `${name}Profile`, version: 1, _links: { self: { href: `./${path}/` } } });
     return {
       beoDevice: {
-        productId: { productType: MODEL, typeNumber: TYPE, serialNumber: serial, itemNumber: ITEM },
-        productFamily: 'core',
+        productId: { productType: code, typeNumber: type, serialNumber: serial, itemNumber: item },
+        productFamily: family,
         productFriendlyName: this.friendlyName(),
         productImage: [],
-        software: { version: SOFTWARE, softwareUpdateProductTypeId: 69 },
-        hardware: { version: MODEL, type: TYPE, item: ITEM, serial, bom: '', pcb: 'unknown', variant: 'unknown', mac: this.mac.toUpperCase() },
+        software: { version: software, softwareUpdateProductTypeId: 69 },
+        hardware: { version: code, type, item, serial, bom: '', pcb: 'unknown', variant: 'unknown', mac: this.mac.toUpperCase() },
         profiles: [profile('credential', 'credentials'), profile('softwareUpdate')],
         anonymousProductId: createHash('sha256').update(this.jid).digest('base64'),
       },
@@ -689,7 +720,7 @@ export class AppProduct extends EventEmitter<AppProductEvents> {
           mode: { mode: 'automatic', _capabilities: { editable: ['mode'], value: { mode: ['manual', 'automatic'] } }, _links: links('./mode') },
           state: { state: this.checking ? 'checkingForUpdates' : 'idle', _capabilities: { editable: ['state'], value: { state: ['checkingForUpdates'] } }, _links: links('./state') },
           latestCheck: new Date().toISOString().slice(0, 19),
-          version: SOFTWARE,
+          version: this.model.software,
           releaseDescription: { short: '', long: '' },
         },
       },
@@ -697,7 +728,24 @@ export class AppProduct extends EventEmitter<AppProductEvents> {
   }
 }
 
-const borrowedId = ({ jid, source }: AppLeader): string => `${source.id}:${jid}`;
+export const listen = (server: Server, port: number, address: string): Promise<void> =>
+  new Promise((resolve, reject) => {
+    const settle = (error?: Error): void => {
+      server.off('error', settle).off('listening', settle);
+      if (error) reject(error);
+      else resolve();
+    };
+    server.on('error', settle).on('listening', settle).listen(port, address);
+  });
+
+export const shut = (server: Server): Promise<void> =>
+  new Promise((resolve) => {
+    if (!server.listening) return resolve();
+    server.close(() => resolve());
+    server.closeAllConnections();
+  });
+
+export const borrowedId = ({ jid, source }: AppLeader): string => `${source.id}:${jid}`;
 
 const pictures = (url?: string): object[] => (url ? [{ url, size: 'large', mediatype: '' }] : []);
 
@@ -709,6 +757,7 @@ const decoded = (text: string): string | null => {
   }
 };
 
+export type Reply = [status: number, body: object | null];
 type News = [type: string, kind: string, data: object];
 
 /** The app then reads the list again. */
