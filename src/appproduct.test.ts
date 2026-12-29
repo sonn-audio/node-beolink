@@ -24,7 +24,7 @@ async function room(t: { after(fn: () => unknown): void }) {
     unpublish: (service: Service) => void known.delete(service.type),
   };
   const port = await free();
-  const product = new AppProduct({ name: 'Keuken', serial: '90000001', address: '127.0.0.1', port, publisher, sources: [{ id: 'turntable', name: 'Platenspeler' }, { id: 'radio1', name: 'Radio 1' }] });
+  const product = new AppProduct({ standbyMs: 30, name: 'Keuken', serial: '90000001', address: '127.0.0.1', port, publisher, sources: [{ id: 'turntable', name: 'Platenspeler' }, { id: 'radio1', name: 'Radio 1' }] });
   await product.start();
   t.after(() => product.stop());
   return { product, known, port, origin: `http://127.0.0.1:${port}` };
@@ -208,4 +208,49 @@ test('the open news names those that play along as a plain list', async (t) => {
   const news = text.split('\r\n').filter((line) => line.startsWith('{')).map((line) => JSON.parse(line).notification);
   assert.deepEqual(news.find(({ type }) => type === 'SOURCE').data.primaryExperience.listener, [product.jid]);
   assert.deepEqual(news.find(({ type }) => type === 'SOURCE_EXPERIENCE_CHANGED').data.primaryExperience.listener, [other, product.jid]);
+});
+
+test('the app hears of another list and of a room that goes off, and sees what sort of thing plays', async (t) => {
+  const { product, origin } = await room(t);
+  const reader = (await fetch(`${origin}/BeoNotify/Notifications`)).body!.getReader();
+  t.after(() => reader.cancel());
+  let text = '';
+  const news = () => text.split('\r\n').filter((line) => line.startsWith('{') && line.endsWith('}')).map((line) => JSON.parse(line).notification as { type: string; data: Record<string, never> });
+  const until = async (type: string) => {
+    while (!news().some((one) => one.type === type)) text += new TextDecoder().decode((await reader.read()).value);
+    const got = news();
+    text = '';
+    return got;
+  };
+  await until('SOFTWARE_UPDATE_STATE');
+  const list = [{ id: 'turntable', name: 'Platenspeler' }];
+  product.setSources(list);
+  product.setSources([...list]);
+  product.setBorrowed([]);
+  product.setPlaying({ source: 'turntable', state: 'play', kind: 'linein' });
+  assert.deepEqual((await until('PROGRESS_INFORMATION')).map(({ type }) => type), ['SOURCE_LIST_CHANGED', 'SOURCE', 'NOW_PLAYING_ENDED', 'PROGRESS_INFORMATION']);
+
+  type Active = { primaryExperience: { source: { id: string; sourceType: { type: string } } } };
+  const type = async () => ((await (await fetch(`${origin}/BeoZone/Zone/ActiveSources/`)).json()) as Active).primaryExperience.source.sourceType.type;
+  assert.equal(await type(), 'A.AUX');
+  product.setPlaying({ source: null, state: 'play', kind: 'music', track: { title: 'So What' } });
+  assert.equal(await type(), 'MUSIC');
+  assert.equal((await until('PROGRESS_INFORMATION')).find((one) => one.type === 'NOW_PLAYING_STORED_MUSIC')!.data['duration'], 1);
+  product.setPlaying({ source: null, state: 'play', kind: 'radio', track: { title: 'So What', artist: 'Miles Davis', station: 'Radio 4' } });
+  assert.equal(await type(), 'BEO RADIO');
+  const { name, liveDescription } = (await until('PROGRESS_INFORMATION')).find((one) => one.type === 'NOW_PLAYING_NET_RADIO')!.data;
+  assert.deepEqual([name, liveDescription], ['Radio 4', 'Miles Davis - So What']);
+
+  product.setPlaying({ source: null, state: 'pause', kind: 'radio' });
+  product.setPlaying({ source: null, state: 'stop' });
+  product.setPlaying({ source: null, state: 'play' });
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  product.setPlaying({ source: null, state: 'stop' });
+  const off = (await until('SHUTDOWN')).map(({ type, data }) => [type, data['state'] ?? data['reason'] ?? null]);
+  assert.deepEqual(off.filter(([type]) => type === 'PROGRESS_INFORMATION' || type === 'SHUTDOWN').slice(-4), [
+    ['PROGRESS_INFORMATION', 'stop'],
+    ['PROGRESS_INFORMATION', 'play'],
+    ['PROGRESS_INFORMATION', 'stop'],
+    ['SHUTDOWN', 'standby'],
+  ]);
 });

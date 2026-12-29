@@ -29,6 +29,8 @@ export interface AppProductOptions {
   port: number;
   publisher: Publisher;
   sources?: AppSource[];
+  /** How long nothing plays before the app is told that the room is off. */
+  standbyMs?: number;
 }
 
 /** Something to choose in the app. */
@@ -90,6 +92,8 @@ const TYPES: Record<AppKind, { type: string; category: string }> = {
 };
 /** The app drops a track that has no length. */
 const UNKNOWN_DURATION = 1;
+/** A room can stop for a moment between two things, and the app empties its player at standby. */
+const STANDBY_MS = 5000;
 
 const asRecord = (value: unknown): Record<string, unknown> => (value && typeof value === 'object' ? (value as Record<string, unknown>) : {});
 
@@ -112,6 +116,7 @@ export class AppProduct extends EventEmitter<AppProductEvents> {
   private track: AppTrack | null = null;
   private state: AppState = 'stop';
   private kind: AppKind = 'music';
+  private standby: NodeJS.Timeout | null = null;
   private position = 0;
   /** When what plays began, as the products write it. */
   private since = '';
@@ -160,6 +165,7 @@ export class AppProduct extends EventEmitter<AppProductEvents> {
     const { server } = this;
     if (!server) return;
     this.server = null;
+    this.stayOn();
     for (const service of this.services) this.options.publisher.unpublish(service);
     if (this.check) clearTimeout(this.check);
     this.check = null;
@@ -172,13 +178,17 @@ export class AppProduct extends EventEmitter<AppProductEvents> {
   }
 
   setSources(sources: AppSource[]): void {
+    const before = this.sources;
     this.sources = sources;
     if (this.source && !sources.some(({ id }) => id === this.source!.id)) this.source = null;
+    if (JSON.stringify(before) !== JSON.stringify(sources)) this.tell(LIST_NEWS);
   }
 
   /** The sources of other products that can be chosen in the room, below its own, as a product shows those it is linked to. */
   setBorrowed(borrowed: AppLeader[]): void {
+    const before = this.borrowed;
     this.borrowed = borrowed;
+    if (JSON.stringify(before) !== JSON.stringify(borrowed)) this.tell(LIST_NEWS);
   }
 
   /**
@@ -201,6 +211,13 @@ export class AppProduct extends EventEmitter<AppProductEvents> {
     if (changed) this.tell(this.sourceNews());
     if (changed || !sameTrack) this.tell(this.trackNews());
     this.tell(this.progressNews());
+    if (state !== 'stop') this.stayOn();
+    else if (stopped) this.standby = setTimeout(() => this.tell(['SHUTDOWN', 'device', { reason: 'standby' }]), this.options.standbyMs ?? STANDBY_MS).unref();
+  }
+
+  private stayOn(): void {
+    if (this.standby) clearTimeout(this.standby);
+    this.standby = null;
   }
 
   /** 0 to 100. */
@@ -552,6 +569,9 @@ export class AppProduct extends EventEmitter<AppProductEvents> {
 const borrowedId = ({ jid, source }: AppLeader): string => `${source.id}:${jid}`;
 
 type News = [type: string, kind: string, data: object];
+
+/** The app then reads the list again. */
+const LIST_NEWS: News = ['SOURCE_LIST_CHANGED', 'content', {}];
 
 const CREDENTIALS = {
   credential: {
