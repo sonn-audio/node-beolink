@@ -68,6 +68,10 @@ interface AppProductEvents {
   level: [number];
   muted: [boolean];
   /** The app asked for something there is no answer to. */
+  /** Has the product with this jid play along. */
+  join: [jid: string];
+  /** Takes the product with this jid out. */
+  leave: [jid: string];
   unhandled: [{ method: string; path: string }];
 }
 
@@ -89,6 +93,7 @@ export class AppProduct extends EventEmitter<AppProductEvents> {
   private sources: AppSource[];
   private source: AppSource | null = null;
   private leader: AppLeader | null = null;
+  private others: { available: string[]; playing: string[] } = { available: [], playing: [] };
   private track: AppTrack | null = null;
   private state: AppState = 'stop';
   private position = 0;
@@ -194,7 +199,8 @@ export class AppProduct extends EventEmitter<AppProductEvents> {
     response.on('error', () => undefined);
     response.setHeader('Device-Jid', this.jid);
     const method = request.method ?? 'GET';
-    const path = (request.url ?? '/').split('?')[0]!.replace(/\/+$/, '');
+    const [page, query = ''] = (request.url ?? '/').split('?', 2);
+    const path = page!.replace(/\/+$/, '');
     let body: string | null;
     try {
       body = await read(request);
@@ -209,10 +215,20 @@ export class AppProduct extends EventEmitter<AppProductEvents> {
       this.follow(response);
       return;
     }
-    const answer = method === 'GET' ? this.page(path) : this.change(method, path, body);
+    const answer = method === 'GET' ? this.page(path) : this.change(method, path, body, new URLSearchParams(query).get('jid'));
     if (answer === undefined) this.emit('unhandled', { method, path });
     const text = answer === null ? '' : JSON.stringify(answer ?? {});
     response.writeHead(answer === undefined ? 404 : 200, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(text) }).end(text);
+  }
+
+  /**
+   * The products that can play along with the room, which is what the app offers under multiroom, and those that do.
+   * The app shows of them what was added to it. The answer to a `join` or a `leave`.
+   */
+  setListeners({ available, playing }: { available: string[]; playing: string[] }): void {
+    if (JSON.stringify(this.others) === JSON.stringify({ available, playing })) return;
+    this.others = { available, playing };
+    this.tell(this.sourceNews());
   }
 
   private follow(response: ServerResponse): void {
@@ -264,11 +280,18 @@ export class AppProduct extends EventEmitter<AppProductEvents> {
     }
   }
 
-  private change(method: string, path: string, body: string): object | null | undefined {
+  private change(method: string, path: string, body: string, jid: string | null): object | null | undefined {
     const sent = asRecord(parse(body));
-    if (path === '/BeoZone/Zone/ActiveSources/primaryExperience' && method === 'DELETE') {
-      this.emit('off');
-      return null;
+    if (path === '/BeoZone/Zone/ActiveSources/primaryExperience') {
+      if (method === 'DELETE') {
+        if (jid && jid !== this.jid) this.emit('leave', jid);
+        else this.emit('off');
+        return null;
+      }
+      const listener = asRecord(sent['listener'])['jid'];
+      if (typeof listener !== 'string') return undefined;
+      if (listener !== this.jid) this.emit('join', listener);
+      return sent;
     }
     if (path === '/BeoZone/Zone/ActiveSources') {
       const id = asRecord(asRecord(sent['primaryExperience'])['source'])['id'];
@@ -329,7 +352,7 @@ export class AppProduct extends EventEmitter<AppProductEvents> {
       inUse: true,
       profile: '',
       borrowed: false,
-      linkable: false,
+      linkable: true,
       recommendedIrMapping: [],
       contentProtection: { schemeList: ['NONE'] },
       embeddedBinary: { schemeList: [] },
@@ -368,10 +391,15 @@ export class AppProduct extends EventEmitter<AppProductEvents> {
   private experience(): Record<string, unknown> {
     const source = this.playing();
     if (!source) return { source: {} };
-    const listeners = this.leader ? [this.leader.jid, this.jid] : [this.jid];
+    const listeners = this.leader ? [this.leader.jid, this.jid] : [this.jid, ...this.others.playing];
+    const jids = this.leader ? listeners : [...new Set([this.jid, ...this.others.playing, ...this.others.available])];
     return {
       source: this.leader ? this.describeLeader(this.leader) : this.describe(source),
-      listenerList: { listener: listeners.map((jid) => ({ jid, _links: { '/relation/delete': { href: `./primaryExperience/?jid=${encodeURIComponent(jid)}` } } })) },
+      listenerList: {
+        listener: listeners.map((jid) => ({ jid, _links: { '/relation/delete': { href: `./primaryExperience/?jid=${encodeURIComponent(jid)}` } } })),
+        _capabilities: { editable: ['listener.jid'], value: { 'listener.jid': jids } },
+        _links: { '/relation/create': { href: './primaryExperience' } },
+      },
       state: this.state,
       _links: { '/relation/delete': { href: './primaryExperience' } },
     };

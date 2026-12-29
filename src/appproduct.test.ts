@@ -153,3 +153,25 @@ test('a room that plays along shows what the other product plays, and whose it i
   product.setPlaying({ source: null, state: 'stop', leader });
   assert.deepEqual((await active()).activeSources, { primary: '', primaryJid: '' });
 });
+
+test('the app is offered what can play along with the room, and its choice there is heard', async (t) => {
+  const { product, origin } = await room(t);
+  const [one, two] = ['2797.1293039.90000011@products.bang-olufsen.com', '3051.1293042.90000012@products.bang-olufsen.com'] as const;
+  const asked: string[] = [];
+  product.on('join', (jid) => asked.push(`join ${jid}`));
+  product.on('leave', (jid) => asked.push(`leave ${jid}`));
+  product.on('off', () => asked.push('off'));
+  product.setPlaying({ source: null, state: 'play' });
+  product.setListeners({ available: [one, two], playing: [two] });
+  type Active = { primaryExperience: { source: { linkable: boolean }; listenerList: { listener: { jid: string }[]; _capabilities: { value: Record<string, string[]> } } } };
+  const { primaryExperience } = (await (await fetch(`${origin}/BeoZone/Zone/ActiveSources/`)).json()) as Active;
+  assert.equal(primaryExperience.source.linkable, true);
+  assert.deepEqual(primaryExperience.listenerList.listener.map(({ jid }) => jid), [product.jid, two]);
+  assert.deepEqual(primaryExperience.listenerList._capabilities.value['listener.jid']!.sort(), [one, product.jid, two].sort());
+  const experience = `${origin}/BeoZone/Zone/ActiveSources/primaryExperience`;
+  assert.equal((await fetch(experience, { method: 'POST', body: JSON.stringify({ listener: { jid: one } }) })).status, 200);
+  await fetch(`${experience}/?jid=${encodeURIComponent(two)}`, { method: 'DELETE' });
+  await fetch(`${experience}/?jid=${encodeURIComponent(product.jid)}`, { method: 'DELETE' });
+  await fetch(experience, { method: 'DELETE' });
+  assert.deepEqual(asked, [`join ${one}`, `leave ${two}`, 'off', 'off']);
+});
