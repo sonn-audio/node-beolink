@@ -118,6 +118,44 @@ test('a product is followed, over a lost connection, and does what it is asked',
   assert.equal(heard.length, 2);
 });
 
+test('the time of the track before is not taken for that of the track that plays', async (t) => {
+  let ears: ServerResponse | null = null;
+  let asked = '';
+  const web = createServer((request, response) => {
+    if (request.method === 'PUT') request.on('data', (data) => (asked += data)).on('end', () => response.end());
+    else (ears = response).write('\n');
+  }).listen(0, '127.0.0.1');
+  await once(web, 'listening');
+  const product = new WebProduct(`127.0.0.1:${(web.address() as AddressInfo).port}`);
+  t.after(() => {
+    product.stop();
+    web.close();
+    web.closeAllConnections();
+  });
+  const heard: string[] = [];
+  product.on('news', (news) => heard.push(news.type === 'progress' ? `${news.item} ${news.state} ${news.position}` : news.type));
+  product.start();
+  await once(product, 'online');
+  const say = async (...all: Array<[string, object]>) => {
+    heard.length = 0;
+    for (const [type, data] of all) ears!.write(`${JSON.stringify(said(type, data))}\n`);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    return [...heard];
+  };
+  const time = (playQueueItemId: string, position: number, state = 'play'): [string, object] => ['PROGRESS_INFORMATION', { state, position, playQueueItemId }];
+  const track = (playQueueItemId: string): [string, object] => ['NOW_PLAYING_STORED_MUSIC', { name: 'So What', playQueueItemId }];
+  assert.deepEqual(await say(time('a', 1), track('a'), time('a', 2), track('b'), time('a', 3), time('b', 0)), ['a play 1', 'track', 'a play 2', 'track', 'b play 0']);
+  assert.deepEqual(await say(time('a', 3, 'stop')), ['a stop 3'], 'a stop is a stop');
+  assert.deepEqual(await say(['SOURCE', {}], time('aux', 4)), ['source', 'aux play 4'], 'another source may have no track');
+  // A step goes from the level it was given, also when the product still tells of one before.
+  const volume = (level: number): [string, object] => ['VOLUME', { speaker: { level, range: { maximum: 90 } } }];
+  await say(volume(20));
+  await product.setLevel(40);
+  await say(volume(30));
+  await product.stepLevel(2);
+  assert.equal(asked, '{"level":40}{"level":42}');
+});
+
 test('a queue goes in by parts, and is only taken out while it is still ours', async (t) => {
   const asked: string[] = [];
   const queue: string[] = [];

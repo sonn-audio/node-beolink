@@ -63,6 +63,8 @@ export class WebProduct extends EventEmitter<ProductEvents> {
   private abort: AbortController | null = null;
   private retry: NodeJS.Timeout | null = null;
   private failures = 0;
+  /** What plays, of a product that numbers it. */
+  private item: string | undefined;
   private wanted: number | null = null;
   private setting: Promise<void> | null = null;
 
@@ -216,6 +218,7 @@ export class WebProduct extends EventEmitter<ProductEvents> {
     try {
       const response = await fetch(`${this.origin}/BeoNotify/Notifications?timeout=${KEEP_OPEN}`, { signal: abort.signal });
       if (!response.ok || !response.body) throw new Error(`http ${response.status}`);
+      this.item = undefined;
       this.emit('online');
       const decoder = new TextDecoder();
       let rest = '';
@@ -246,7 +249,15 @@ export class WebProduct extends EventEmitter<ProductEvents> {
     } catch {
       return; // not a notification
     }
-    if (news) this.hear(news);
+    if (news && !this.isPast(news)) this.hear(news);
+  }
+
+  /** The time of what played before can still come after the news of what plays now. */
+  private isPast(news: ProductNews): boolean {
+    if (news.type === 'source' || news.type === 'ended') this.item = undefined;
+    else if (news.type === 'track' || news.type === 'station') this.item = news.item;
+    else if (news.type === 'progress') return news.state !== 'stop' && !!news.item && !!this.item && news.item !== this.item;
+    return false;
   }
 
   private hear(news: ProductNews): void {
