@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { connect } from 'node:net';
 import { test } from 'node:test';
-import { AppProduct } from './appproduct.js';
+import { AppProduct, type AppProductOptions, type AppQueueChange } from './appproduct.js';
 import type { Service } from './discovery.js';
 import { WebProduct } from './webproduct.js';
 import type { ProductNews } from './news.js';
@@ -16,7 +16,7 @@ const free = async (): Promise<number> => {
   return port;
 };
 
-async function room(t: { after(fn: () => unknown): void }) {
+async function room(t: { after(fn: () => unknown): void }, options: Partial<AppProductOptions> = {}) {
   const known = new Map<string, Service>();
   const publisher = {
     start: async () => undefined,
@@ -24,7 +24,7 @@ async function room(t: { after(fn: () => unknown): void }) {
     unpublish: (service: Service) => void known.delete(service.type),
   };
   const port = await free();
-  const product = new AppProduct({ standbyMs: 30, name: 'Keuken', serial: '90000001', address: '127.0.0.1', port, publisher, sources: [{ id: 'turntable', name: 'Platenspeler' }, { id: 'radio1', name: 'Radio 1' }] });
+  const product = new AppProduct({ standbyMs: 30, name: 'Keuken', serial: '90000001', address: '127.0.0.1', port, publisher, sources: [{ id: 'turntable', name: 'Platenspeler' }, { id: 'radio1', name: 'Radio 1' }], ...options });
   await product.start();
   t.after(() => product.stop());
   return { product, known, port, origin: `http://127.0.0.1:${port}` };
@@ -253,4 +253,75 @@ test('the app hears of another list and of a room that goes off, and sees what s
     ['PROGRESS_INFORMATION', 'stop'],
     ['SHUTDOWN', 'standby'],
   ]);
+});
+
+test('the app reads the queue from a hundred before what plays, page by page, and can change it', async (t) => {
+  const items = Array.from({ length: 450 }, (_, index) => ({ id: `q/${index}`, title: `Nummer ${index}`, artist: 'Miles Davis', duration: 60 }));
+  let current = 150;
+  let known = true;
+  const { product, origin } = await room(t, {
+    queue: (start, count) => (known ? { items: items.slice(start, start + count), total: items.length, current, shuffle: true, repeat: 'all' } : null),
+  });
+  type Page = { playQueue: { id: string; offset: number; startOffset: number; total: number; playNowId: string; random: string; repeat: string; revision: number; playQueueItem: { id: string; track: { name: string; artistName: string }; _links?: Record<string, { href: string }> }[]; _links: Record<string, { href: string }> } };
+  const base = `${origin}/BeoZone/Zone/PlayQueue/`;
+  const read = async (href: string) => ((await (await fetch(new URL(href, base))).json()) as Page).playQueue;
+  const first = './?offset=-100&count=200';
+  assert.deepEqual((await read(first)).playQueueItem, [], 'nothing plays');
+
+  product.setPlaying({ source: null, state: 'play', kind: 'music', track: { title: 'Nummer 150', duration: 60 } });
+  const page = await read(first);
+  assert.deepEqual([page.id, page.offset, page.startOffset, page.total, page.playNowId, page.random, page.repeat], ['music', -100, -150, 450, 'q/150', 'random', 'repeatAll']);
+  assert.deepEqual([page.playQueueItem.length, page.playQueueItem[0]!.id, page.playQueueItem[0]!.track.artistName], [200, 'q/50', 'Miles Davis']);
+  const second = await read(page._links['next']!.href);
+  assert.deepEqual([second.playQueueItem.length, second.playQueueItem[0]!.id, second.startOffset, second._links['next']], [200, 'q/250', -150, undefined]);
+
+  current = 2;
+  const early = await read(first);
+  assert.deepEqual([early.offset, early.playQueueItem[0]!.id, early.playQueueItem.length], [-2, 'q/0', 102]);
+  assert.equal((await read(early._links['next']!.href)).playQueueItem[0]!.id, 'q/102');
+
+  const asked: AppQueueChange[] = [];
+  const commands: string[] = [];
+  product.on('queue', (change) => asked.push(change));
+  product.on('command', (command) => commands.push(command));
+  const send = async (method: string, href: string, body?: object) => (await fetch(new URL(href, base), { method, ...(body ? { body: JSON.stringify(body) } : {}) })).status;
+  const links = early.playQueueItem[3]!._links!;
+  assert.equal(await send('POST', early._links['/relation/playpointer']!.href, { playPointer: { playQueueItemId: 'q/5' } }), 200);
+  assert.equal(await send('DELETE', links['/relation/delete']!.href), 200);
+  assert.equal(await send('POST', links['/relation/move']!.href.replace('{movebeforeid}', encodeURIComponent('q/1')), {}), 200);
+  assert.equal(await send('POST', links['/relation/move']!.href.replace('{movebeforeid}', ''), {}), 200);
+  assert.equal(await send('DELETE', './'), 200);
+  assert.equal(await send('POST', './?instantplay', { playQueueItem: {} }), 404);
+  assert.equal(await send('DELETE', './%E0%A4%A'), 404);
+  assert.equal(await send('POST', '../List/Shuffle', {}), 200);
+  assert.deepEqual(asked, [{ action: 'play', id: 'q/5' }, { action: 'remove', id: 'q/3' }, { action: 'move', id: 'q/3', before: 'q/1' }, { action: 'move', id: 'q/3', before: null }, { action: 'clear' }]);
+  assert.deepEqual(commands, ['shuffle']);
+
+  known = false;
+  product.setPlaying({ source: null, state: 'play', kind: 'music', track: { title: 'Via AirPlay' } });
+  const alone = await read(first);
+  assert.deepEqual([alone.total, alone.playQueueItem[0]!.track.name, alone.playQueueItem[0]!._links, alone.playNowId], [1, 'Via AirPlay', undefined, alone.playQueueItem[0]!.id]);
+  product.setPlaying({ source: null, state: 'play', kind: 'radio', track: { title: 'Radio 1' } });
+  assert.equal((await read(first)).total, 0);
+});
+
+test('the app is told once of a queue that changed, and hears the place in it of what plays', async (t) => {
+  let current = 0;
+  const { product, origin } = await room(t, { queue: (start, count) => ({ items: [{ id: 'a', title: 'A' }, { id: 'b', title: 'A' }].slice(start, start + count), total: 2, current }) });
+  const reader = (await fetch(`${origin}/BeoNotify/Notifications`)).body!.getReader();
+  t.after(() => reader.cancel());
+  const track = { title: 'A', duration: 60 };
+  product.setPlaying({ source: null, state: 'play', track });
+  product.setPlaying({ source: null, state: 'play', track, position: 1 });
+  current = 1;
+  product.setPlaying({ source: null, state: 'play', track });
+  product.queueChanged();
+  product.setPlaying({ source: null, state: 'play', kind: 'radio', track });
+  product.queueChanged();
+  product.setVolume(42);
+  let text = '';
+  while (!text.includes('"level":38')) text += new TextDecoder().decode((await reader.read()).value);
+  const news = text.split('\r\n').filter((line) => line.startsWith('{')).map((line) => JSON.parse(line).notification as { type: string; data: { playQueueItemId?: string; playQueueId?: string } });
+  assert.deepEqual(news.filter(({ type }) => type === 'NOW_PLAYING_STORED_MUSIC').map(({ data }) => data.playQueueItemId), ['a', 'b']);
+  assert.deepEqual(news.filter(({ type }) => type === 'PLAY_QUEUE_CHANGED').map(({ data }) => data.playQueueId), ['music', 'music']);
 });

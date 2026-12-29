@@ -154,6 +154,8 @@ kitchen.setPlaying({ source: 'turntable', state: 'play', kind: 'music', track: {
 
 `kind` is `music`, `radio` or `linein`. The app has a pause button for the first two, and mutes a line-in instead.
 
+With music the app also shows a queue. Give it one with the option `queue`, a function that returns a part of it: `(start, count) => ({ items, total, current })`, or null when what plays does not come from a queue. Call `queueChanged()` when something in it changed. What the app wants done to it comes as the event `queue`: `play`, `remove`, `move` or `clear`. Adding to it from the app is not supported.
+
 A room can also offer the sources of the products themselves, such as the line input of a Core. `await new WebProduct(address).sources()` tells what a product has; those that are `shareable` can be played with `listen`. The product goes over to that source itself when it plays another, and stays silent when it is off:
 
 ```ts

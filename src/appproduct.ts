@@ -29,6 +29,8 @@ export interface AppProductOptions {
   port: number;
   publisher: Publisher;
   sources?: AppSource[];
+  /** A part of the queue behind what plays, or null when it does not come from one. Asked for no more than it is shown. */
+  queue?: (start: number, count: number) => AppQueue | null;
   /** How long nothing plays before the app is told that the room is off. */
   standbyMs?: number;
 }
@@ -62,7 +64,25 @@ export interface AppLeader {
 /** What sort of thing plays. The app has a pause button for radio and music, and mutes a line-in instead. */
 export type AppKind = 'linein' | 'radio' | 'music';
 export type AppState = 'play' | 'pause' | 'stop';
-export type AppCommand = 'play' | 'pause' | 'stop' | 'next' | 'previous';
+export type AppCommand = 'play' | 'pause' | 'stop' | 'next' | 'previous' | 'shuffle' | 'repeat';
+
+export interface AppQueueItem extends Omit<AppTrack, 'station'> {
+  /** Of this place in the queue: the same track twice has two. */
+  id: string;
+}
+
+export interface AppQueue {
+  /** The part that was asked for. */
+  items: AppQueueItem[];
+  total: number;
+  /** Which one plays, counted from the start of the queue. */
+  current: number;
+  shuffle?: boolean;
+  repeat?: 'off' | 'all' | 'one';
+}
+
+/** What the app wants done to the queue. `before` is null for the end. */
+export type AppQueueChange = { action: 'play' | 'remove'; id: string } | { action: 'move'; id: string; before: string | null } | { action: 'clear' };
 
 interface AppProductEvents {
   /** A source was chosen in the app. */
@@ -75,15 +95,16 @@ interface AppProductEvents {
   /** 0 to 100. */
   level: [number];
   muted: [boolean];
-  /** The app asked for something there is no answer to. */
+  queue: [AppQueueChange];
   /** Has the product with this jid play along. */
   join: [jid: string];
   /** Takes the product with this jid out. */
   leave: [jid: string];
+  /** The app asked for something there is no answer to. */
   unhandled: [{ method: string; path: string }];
 }
 
-const COMMANDS: Record<string, AppCommand> = { Play: 'play', Pause: 'pause', Stop: 'stop', Forward: 'next', Backward: 'previous' };
+const COMMANDS: Record<string, AppCommand> = { Play: 'play', Pause: 'pause', Stop: 'stop', Forward: 'next', Backward: 'previous', Shuffle: 'shuffle', Repeat: 'repeat' };
 
 const TYPES: Record<AppKind, { type: string; category: string }> = {
   linein: { type: 'A.AUX', category: 'MUSIC' },
@@ -94,6 +115,11 @@ const TYPES: Record<AppKind, { type: string; category: string }> = {
 const UNKNOWN_DURATION = 1;
 /** A room can stop for a moment between two things, and the app empties its player at standby. */
 const STANDBY_MS = 5000;
+/** The name the app expects for the queue of what is called MUSIC. */
+const QUEUE = 'music';
+const QUEUE_PAGE = 200;
+const QUEUE_PATH = '/BeoZone/Zone/PlayQueue';
+const REPEAT = { off: 'off', all: 'repeatAll', one: 'repeatCurrentItem' };
 
 const asRecord = (value: unknown): Record<string, unknown> => (value && typeof value === 'object' ? (value as Record<string, unknown>) : {});
 
@@ -117,6 +143,9 @@ export class AppProduct extends EventEmitter<AppProductEvents> {
   private state: AppState = 'stop';
   private kind: AppKind = 'music';
   private standby: NodeJS.Timeout | null = null;
+  /** The place in the queue of what plays, or null without a queue. */
+  private item: string | null = null;
+  private revision = 1;
   private position = 0;
   /** When what plays began, as the products write it. */
   private since = '';
@@ -208,11 +237,35 @@ export class AppProduct extends EventEmitter<AppProductEvents> {
     this.kind = kind;
     this.track = track ?? null;
     this.position = position ?? 0;
+    const queued = this.item !== null;
+    const item = this.currentItem();
+    const sameItem = item === this.item;
+    this.item = item;
     if (changed) this.tell(this.sourceNews());
-    if (changed || !sameTrack) this.tell(this.trackNews());
+    if (changed || !sameTrack || !sameItem) this.tell(this.trackNews());
+    // Without a queue what plays is all there is in it.
+    if (this.queued() && (changed || queued !== (item !== null) || (item === null && !sameTrack))) this.queueChanged();
     this.tell(this.progressNews());
     if (state !== 'stop') this.stayOn();
     else if (stopped) this.standby = setTimeout(() => this.tell(['SHUTDOWN', 'device', { reason: 'standby' }]), this.options.standbyMs ?? STANDBY_MS).unref();
+  }
+
+  /** To be called when something in the queue changed. The app then reads it again. */
+  queueChanged(): void {
+    this.revision += 1;
+    if (this.queued()) this.tell(this.queueNews());
+  }
+
+  /** Whether the app shows a queue with what plays. */
+  private queued(): boolean {
+    return this.kind === 'music' && this.state !== 'stop' && !this.leader;
+  }
+
+  private currentItem(): string | null {
+    const { queue } = this.options;
+    if (!queue || !this.queued()) return null;
+    const whole = queue(0, 0);
+    return (whole && queue(whole.current, 1)?.items[0]?.id) ?? null;
   }
 
   private stayOn(): void {
@@ -258,7 +311,7 @@ export class AppProduct extends EventEmitter<AppProductEvents> {
       this.follow(response);
       return;
     }
-    const answer = method === 'GET' ? this.page(path) : this.change(method, path, body, new URLSearchParams(query).get('jid'));
+    const answer = method === 'GET' ? this.page(path, new URLSearchParams(query)) : this.change(method, path, body, new URLSearchParams(query));
     if (answer === undefined) this.emit('unhandled', { method, path });
     const text = answer === null ? '' : JSON.stringify(answer ?? {});
     response.writeHead(answer === undefined ? 404 : 200, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(text) }).end(text);
@@ -282,7 +335,7 @@ export class AppProduct extends EventEmitter<AppProductEvents> {
       clearInterval(beat);
       this.ears.delete(response);
     });
-    for (const news of [this.sourceNews(), this.trackNews(), this.progressNews(), this.volumeNews(), this.updateNews()]) response.write(this.line(news));
+    for (const news of [this.sourceNews(), this.trackNews(), this.progressNews(), this.volumeNews(), this.updateNews(), ...(this.queued() ? [this.queueNews()] : [])]) response.write(this.line(news));
   }
 
   private tell(news: News): void {
@@ -297,7 +350,7 @@ export class AppProduct extends EventEmitter<AppProductEvents> {
   }
 
   /** Undefined when there is no such page, null for one without content. */
-  private page(path: string): object | null | undefined {
+  private page(path: string, query: URLSearchParams): object | null | undefined {
     switch (path) {
       case '/Ping':
         return null;
@@ -314,6 +367,8 @@ export class AppProduct extends EventEmitter<AppProductEvents> {
         return { sources: [...this.sources.map((source) => [this.sourceId(source), this.describe(source)]), ...this.borrowed.map((one) => [borrowedId(one), this.describeLeader(one)])] };
       case '/BeoZone/Zone/ActiveSources':
         return this.activeSources();
+      case QUEUE_PATH:
+        return this.playQueue(query);
       case '/BeoZone/Zone/Sound/Volume':
         return { volume: this.volume() };
       case '/BeoZone/Zone/Sound/Volume/Speaker':
@@ -323,8 +378,10 @@ export class AppProduct extends EventEmitter<AppProductEvents> {
     }
   }
 
-  private change(method: string, path: string, body: string, jid: string | null): object | null | undefined {
+  private change(method: string, path: string, body: string, query: URLSearchParams): object | null | undefined {
     const sent = asRecord(parse(body));
+    const jid = query.get('jid');
+    if (path === QUEUE_PATH || path.startsWith(`${QUEUE_PATH}/`)) return this.changeQueue(method, path.slice(QUEUE_PATH.length + 1), sent, query.get('id'));
     if (path === '/BeoZone/Zone/ActiveSources/primaryExperience') {
       if (method === 'DELETE') {
         if (jid && jid !== this.jid) this.emit('leave', jid);
@@ -349,7 +406,7 @@ export class AppProduct extends EventEmitter<AppProductEvents> {
       this.emit('source', source.id);
       return { ...this.activeSources(), activeSources: { primary: id, primaryJid: this.jid } };
     }
-    const [, stream, phase] = /^\/BeoZone\/Zone\/Stream\/(\w+)(?:\/(\w+))?$/.exec(path) ?? [];
+    const [, stream, phase] = /^\/BeoZone\/Zone\/(?:Stream|List)\/(\w+)(?:\/(\w+))?$/.exec(path) ?? [];
     const command = stream && COMMANDS[stream];
     if (command) {
       // A button is pressed, and then let go.
@@ -372,6 +429,71 @@ export class AppProduct extends EventEmitter<AppProductEvents> {
     // An account the app hands over is let go of here: it is not read, and not kept.
     if (path.startsWith('/BeoDevice/credentials')) return CREDENTIALS;
     return undefined;
+  }
+
+  private changeQueue(method: string, page: string, sent: Record<string, unknown>, before: string | null): object | null | undefined {
+    if (page === 'PlayPointer' && method !== 'DELETE') {
+      const { playQueueItemId: id, position } = asRecord(sent['playPointer']);
+      if (typeof id !== 'string' || typeof position === 'number') return undefined;
+      this.emit('queue', { action: 'play', id });
+      return null;
+    }
+    const id = decoded(page);
+    if (id === null) return undefined;
+    if (method === 'DELETE') this.emit('queue', id ? { action: 'remove', id } : { action: 'clear' });
+    else if (id && before !== null) this.emit('queue', { action: 'move', id, before: before || null });
+    else return undefined;
+    return null;
+  }
+
+  /** A part of the queue, counted from what plays: the app begins 100 before it, and then asks for what is next. */
+  private playQueue(query: URLSearchParams): object {
+    const number = (name: string, other: number) => (/^-?\d{1,9}$/.test(query.get(name) ?? '') ? Number(query.get(name)) : other);
+    const count = Math.min(QUEUE_PAGE, Math.max(1, number('count', QUEUE_PAGE)));
+    const { queue } = this.options;
+    const whole = this.item === null ? null : (queue?.(0, 0) ?? null);
+    const current = whole?.current ?? 0;
+    const from = current + number('offset', 0);
+    const start = Math.max(0, from);
+    const end = Math.max(start, from + count);
+    const items = whole ? (queue!(start, end - start)?.items ?? []) : this.queued() && this.track && start === 0 ? [{ ...this.track, id: this.itemId() }] : [];
+    const total = whole?.total ?? items.length;
+    const next = start + items.length;
+    return {
+      playQueue: {
+        id: QUEUE,
+        offset: start - current,
+        count: items.length,
+        startOffset: -current,
+        total,
+        playNowId: this.queued() && this.track ? this.itemId() : '',
+        random: whole?.shuffle ? 'random' : 'off',
+        repeat: REPEAT[whole?.repeat ?? 'off'],
+        playQueueItem: items.map((item) => this.describeItem(item, whole !== null)),
+        revision: this.revision,
+        _links: {
+          '/relation/modify': { href: '.' },
+          '/relation/playpointer': { href: `${QUEUE_PATH}/PlayPointer` },
+          ...(items.length && next < total ? { next: { href: `./?offset=${next - current}&count=${count}` } } : {}),
+        },
+      },
+    };
+  }
+
+  private describeItem({ id, title, artist, image, duration }: AppQueueItem, editable: boolean): object {
+    const href = `./${encodeURIComponent(id)}`;
+    const track = {
+      id,
+      name: title,
+      artistName: artist ?? '',
+      artist: artist ? [{ id: artist, name: artist, image: [] }] : [],
+      trackNumber: 0,
+      genre: '',
+      duration: Math.round(duration ?? 0),
+      image: pictures(image),
+    };
+    const links = { '/relation/delete': { href }, '/relation/move': { href: `${href}?id={movebeforeid}`, templated: true } };
+    return { id, behaviour: 'planned', track, ...(editable ? { _links: links } : {}) };
   }
 
   /** There is never one. But the app waits for a check that ends. */
@@ -495,7 +617,7 @@ export class AppProduct extends EventEmitter<AppProductEvents> {
   private trackNews(): News {
     const { track } = this;
     if (!track || this.state === 'stop') return ['NOW_PLAYING_ENDED', 'playing', {}];
-    const image = track.image ? [{ url: track.image, size: 'large', mediatype: '' }] : [];
+    const image = pictures(track.image);
     if (this.leader ? !track.duration : this.kind === 'radio') {
       const { title, artist, station = title } = track;
       // The app leaves out a station that has nothing on.
@@ -505,13 +627,21 @@ export class AppProduct extends EventEmitter<AppProductEvents> {
     return [
       'NOW_PLAYING_STORED_MUSIC',
       'playing',
-      { name: track.title, artist: track.artist ?? '', album: track.album ?? '', duration: Math.round(track.duration || UNKNOWN_DURATION), trackImage: image, albumImage: image, playQueueItemId: this.trackId() },
+      { name: track.title, artist: track.artist ?? '', album: track.album ?? '', duration: Math.round(track.duration || UNKNOWN_DURATION), trackImage: image, albumImage: image, playQueueId: QUEUE, playQueueItemId: this.itemId() },
     ];
   }
 
   private progressNews(): News {
-    const data = this.track?.duration && this.state !== 'stop' ? { position: Math.round(this.position), totalDuration: Math.round(this.track.duration), playQueueItemId: this.trackId() } : {};
+    const data = this.track?.duration && this.state !== 'stop' ? { position: Math.round(this.position), totalDuration: Math.round(this.track.duration), playQueueItemId: this.itemId() } : {};
     return ['PROGRESS_INFORMATION', 'playing', { state: this.state, ...data }];
+  }
+
+  private queueNews(): News {
+    return ['PLAY_QUEUE_CHANGED', 'playing', { revision: this.revision, playQueueId: QUEUE }];
+  }
+
+  private itemId(): string {
+    return this.item ?? this.trackId();
   }
 
   private trackId(): string {
@@ -567,6 +697,16 @@ export class AppProduct extends EventEmitter<AppProductEvents> {
 }
 
 const borrowedId = ({ jid, source }: AppLeader): string => `${source.id}:${jid}`;
+
+const pictures = (url?: string): object[] => (url ? [{ url, size: 'large', mediatype: '' }] : []);
+
+const decoded = (text: string): string | null => {
+  try {
+    return decodeURIComponent(text);
+  } catch {
+    return null;
+  }
+};
 
 type News = [type: string, kind: string, data: object];
 
