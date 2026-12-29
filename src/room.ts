@@ -65,6 +65,8 @@ interface RoomEvents {
   audio: [AudioChunk];
   /** Whether something sounds, for a room with a `signal`. At the first audio, and whenever it changes. */
   signal: [boolean];
+  /** The leader stands still, or goes on. In between there is no audio. */
+  paused: [boolean];
   /** `dismissed` when someone took the room out, at the product or in the app, while the product plays on. */
   end: [{ dismissed: boolean }];
   /** The leader turned us away. */
@@ -87,6 +89,8 @@ interface Current extends Session {
   last: FpsPacket | null;
   /** The leader has named us among its listeners. */
   listed: boolean;
+  /** A leader that pauses sends its audio on, and only says so. */
+  paused: boolean;
   /** Audio can come in before the leader has confirmed the session. */
   early: AudioChunk[];
   meter: SignalMeter | null;
@@ -283,6 +287,7 @@ export class Room extends EventEmitter<RoomEvents> {
     connection.on('notification', (body) => {
       if (this.current?.connection === connection) {
         this.emit('notification', body);
+        this.readState(this.current, body);
         this.readListeners(this.current, body);
       }
       if (connection.remote) for (const playback of this.playbacks) playback.pressed(connection.remote, body);
@@ -291,6 +296,18 @@ export class Room extends EventEmitter<RoomEvents> {
       for (const playback of this.playbacks) playback.closed(connection);
       if (this.current?.connection === connection) this.finish(this.current);
     });
+  }
+
+  private readState(current: Current, body: string): void {
+    const state = /<type>PROGRESS_INFORMATION<\/type>.*?<state>(\w+)<\/state>/s.exec(body)?.[1];
+    const { source } = current;
+    // It went on to something else, which may have no progress to tell.
+    const other = /<type>(SOURCE|NOW_PLAYING_ENDED)<\/type>/.test(body) || (body.includes('<type>SOURCE_EXPERIENCE_CHANGED</type>') && !body.includes(`<id>${escapeXml(source)}:`));
+    if (state === undefined && !other) return;
+    const paused = state === 'pause';
+    if (paused === current.paused) return;
+    current.paused = paused;
+    if (current.id) this.emit('paused', paused);
   }
 
   /**
@@ -355,6 +372,7 @@ export class Room extends EventEmitter<RoomEvents> {
   }
 
   private hand(current: Current, chunk: AudioChunk): void {
+    if (current.paused) return;
     if (!current.id) {
       if (current.early.length < 200) current.early.push(chunk);
       return;
@@ -466,13 +484,14 @@ export class Room extends EventEmitter<RoomEvents> {
       const connection = invited && leader === invited.remote ? invited : await this.link.connect(leader, this.jid);
       const { address } = connection;
       const order = new FpsOrder((packet, missing) => mine && this.take(mine, packet, missing), (sequences) => this.link.again(address, sequences));
-      mine = { leader, source, connection, address, id: null, order, sampleRate: null, first: [], last: null, listed: false, early: [], meter: null };
+      mine = { leader, source, connection, address, id: null, order, sampleRate: null, first: [], last: null, listed: false, paused: false, early: [], meter: null };
       if (this.signal) mine.meter = new SignalMeter(this.signal, (present) => this.current === mine && this.emit('signal', present));
       this.current = mine;
-      await connection.request(
+      const status = await connection.request(
         'set',
         '<_notification-subscribe xmlns="beocore.notifications.1"><_notification-filter><Filter><Filter><includeKindFilter><item>playing</item><item>source</item></includeKindFilter><excludeTypeFilter></excludeTypeFilter></Filter></Filter></_notification-filter></_notification-subscribe>',
       );
+      this.readState(mine, status);
       const id = await this.ask(mine);
       if (this.current !== mine) return;
       mine.id = id;

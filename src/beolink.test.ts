@@ -387,3 +387,33 @@ test('a room asks the leader for a packet that went missing', async () => {
   leader.close();
   await close();
 });
+
+test('a leader that pauses sends its audio on, and the room keeps it to itself', async () => {
+  const { beolink, play, close } = await house();
+  const room = beolink.addRoom({ name: 'Zolder', serial: '90000009' });
+  await room.register();
+  const leader = await play(room.jid, 100);
+  const events: unknown[] = [];
+  room.on('audio', ({ sequence }) => events.push(sequence));
+  room.on('paused', (paused) => events.push(paused));
+  leader.invite();
+  await once(room, 'session');
+  leader.send();
+  const tell = async (type: string, data: string) => {
+    leader.connection.notify(`<_notification><NOTIFICATION><type>${type}</type><kind>playing</kind><data>${data}</data></NOTIFICATION></_notification>`);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    leader.send();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  };
+  const experience = (source: string) => `<primaryExperience><source><id>${source}:${LEADER}</id></source><state>play</state></primaryExperience>`;
+  await tell('PROGRESS_INFORMATION', '<state>play</state><position>4</position>');
+  await tell('PROGRESS_INFORMATION', '<state>pause</state><position>5</position>');
+  await tell('PROGRESS_INFORMATION', '<state>pause</state><position>6</position>');
+  await tell('SOURCE_EXPERIENCE_CHANGED', experience('beoradio'));
+  await tell('PROGRESS_INFORMATION', '<state>play</state><position>7</position>');
+  await tell('PROGRESS_INFORMATION', '<state>pause</state><position>8</position>');
+  await tell('SOURCE_EXPERIENCE_CHANGED', experience('linein'));
+  assert.deepEqual(events, [1, 2, 3, true, false, 7, true, false, 9]);
+  leader.close();
+  await close();
+});
