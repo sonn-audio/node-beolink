@@ -12,5 +12,5 @@ export { FPS_FORMAT, parseFps, type FpsPacket } from './fps.js';
 export type { IncomingRequest } from './connection.js';
 export { PtpClock, type Clock, type ClockState } from './clock.js';
 export { AppProduct, type AppCommand, type AppKind, type AppLeader, type AppProductOptions, type AppQueue, type AppQueueChange, type AppQueueItem, type AppSource, type AppState, type AppTrack } from './appproduct.js';
-export { ConnectCore, type ConnectCoreOptions } from './connectcore.js';
+export { ConnectCore, type ConnectCoreOptions, type UsbSpeakers } from './connectcore.js';
 export type { Publisher, Service } from './discovery.js';

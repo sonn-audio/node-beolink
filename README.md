@@ -188,6 +188,8 @@ await living.start();
 living.setPlaying({ source: 'bs9000', state: 'play', kind: 'linein', track: { title: 'BeoSound 9000', disc: 5, number: 3 }, position: 0 });
 ```
 
+With `speakers: { type: 'Beolab 50', serial: '…' }` the app knows of a pair on USB, and leads to its settings. The serial number is that of the pair itself.
+
 The app asks everything of such a product on port 80 and 9339, whatever is announced. So there can be one on an address, `start` fails when one of those ports is taken (`ConnectCore.fits(address)` tells beforehand), and the process has to be allowed to open port 80. On macOS it then listens on all addresses.
 
 Give every room a serial number and a port of its own, and keep them: the app did not add a room that took over the number and the port of an earlier one. Stop the publisher after the last room.

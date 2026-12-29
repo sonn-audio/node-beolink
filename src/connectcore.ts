@@ -20,7 +20,15 @@ const INPUT = 'lineIn://';
 const STATES: Record<AppState, string> = { play: 'started', pause: 'paused', stop: 'idle' };
 const COMMANDS = new Map<string, AppCommand>([['play', 'play'], ['pause', 'pause'], ['stop', 'stop'], ['skip', 'next'], ['prev', 'previous']]);
 
+/** A pair of speakers on the USB socket. The app knows `Beolab 50` and `Beolab 90`, written like that. */
+export interface UsbSpeakers {
+  type: string;
+  /** Of the speaker itself: with it the app leads to the settings of the pair, when it knows it. */
+  serial: string;
+}
+
 export interface ConnectCoreOptions extends AppProductOptions {
+  speakers?: UsbSpeakers;
   /** Only for tests: the app always takes 80 and 9339. */
   apiPort?: number;
   newsPort?: number;
@@ -45,6 +53,7 @@ export class ConnectCore extends AppProduct {
   private news: WebSocketServer | null = null;
   private beat: NodeJS.Timeout | null = null;
   private readonly ports: { api: number; news: number };
+  private readonly speakers: UsbSpeakers | undefined;
   private awake = false;
   /** The app gives the changer a name of its own, and does so again as long as it is not kept. */
   private changerName = 'Classics Adapter';
@@ -54,6 +63,7 @@ export class ConnectCore extends AppProduct {
   constructor(options: ConnectCoreOptions) {
     super(options, CONNECT_CORE);
     this.ports = { api: options.apiPort ?? API_PORT, news: options.newsPort ?? NEWS_PORT };
+    this.speakers = options.speakers;
     const { serial, name } = options;
     const { type: tn, item, software: fv } = CONNECT_CORE;
     this.services.push({ name, type: '_bangolufsen._tcp', host: this.host, port: this.ports.api, text: { tn, in: item, sn: serial, fn: name, fv, wa: this.mac } });
@@ -343,6 +353,16 @@ export class ConnectCore extends AppProduct {
         };
       case 'speakerlink/association':
         return { name: this.options.name, type: 'standalone', supported: ['standalone'], secondaries: [], primary: { name: '', channel: 'left' }, secondary: { name: '', channel: 'left', ipAddress: '', serialNumber: '' } };
+      case 'output/speakers':
+        return this.speakers && { items: this.pair(this.speakers) };
+      case 'output/supported-speakers':
+        return this.speakers && { items: [this.speakers.type] };
+      case 'sound/speakergroup':
+        return this.speakers && { items: [SPEAKER_GROUP] };
+      case 'sound/speakergroup/active':
+        return this.speakers && SPEAKER_GROUP;
+      case `sound/speakergroup/${SPEAKER_GROUP.id}`:
+        return this.speakers && { ...SPEAKER_GROUP, items: this.pair(this.speakers).map(({ id, type }, index) => ({ id, type, friendlyName: '', role: ROLES[index], distance: 0, gain: 0, redirectionLevel: 0, selectedOutput: id })) };
       case 'beolink/self':
         return { jid: this.jid, friendlyName: this.options.name };
       case 'beolink/listeners':
@@ -442,6 +462,27 @@ export class ConnectCore extends AppProduct {
     return true;
   }
 
+  /** The left and the right one. The app takes the serial number from the third part of the id, and the side from the last. */
+  private pair({ type, serial }: UsbSpeakers): { id: string; type: string }[] {
+    return ROLES.map((_, index) => ({
+      id: `usb_speaker_${serial}_${index}`,
+      type,
+      typeId: type,
+      friendlyName: type,
+      outputType: 'usb',
+      status: 'online',
+      serialNumber: index ? '' : serial,
+      // One that is configurable takes the place of the picture that was chosen for the product.
+      isConfigurable: false,
+      isDeleteable: false,
+      firmwareUpdateAvailable: false,
+      firmwareVersion: '',
+      macAddress: '',
+      speakerGroups: [SPEAKER_GROUP.id],
+      wisaModelName: '',
+    }));
+  }
+
   private info(): object {
     const { name, serial } = this.options;
     const { type, item, software: version } = this.model;
@@ -471,6 +512,10 @@ export class ConnectCore extends AppProduct {
     };
   }
 }
+
+/** Speakers without a role are ones the app still wants to set up. */
+const ROLES = ['LeftFront', 'RightFront'];
+const SPEAKER_GROUP = { id: guid('speakers'), friendlyName: 'Stereo', isDeleteable: false };
 
 /** What is the same for every room. */
 const FIXED: Record<string, object> = {
@@ -515,7 +560,9 @@ const joined = (jid: string): Event => ['WebSocketEventBeolinkJoinResult', { jid
 const hash = (text: string): string => createHash('sha1').update(text).digest('hex').slice(0, 16);
 
 /** The app wants a GUID for a place in the list, and the same one every time. */
-const guid = (uri: string): string => createHash('sha1').update(`menu ${uri}`).digest('hex').replace(/^(.{8})(.{4}).(.{3}).(.{3})(.{12}).*$/, '$1-$2-4$3-8$4-$5');
+function guid(uri: string): string {
+  return createHash('sha1').update(`menu ${uri}`).digest('hex').replace(/^(.{8})(.{4}).(.{3}).(.{3})(.{12}).*$/, '$1-$2-4$3-8$4-$5');
+}
 
 function parse(body: string): Record<string, unknown> {
   try {

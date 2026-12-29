@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import { setTimeout as wait } from 'node:timers/promises';
 import { WebSocket } from 'ws';
 import type { AppLeader } from './appproduct.js';
-import { ConnectCore } from './connectcore.js';
+import { ConnectCore, type ConnectCoreOptions } from './connectcore.js';
 import type { Service } from './discovery.js';
 
 const SHAPE = '2797.1293039.90000050@products.bang-olufsen.com';
@@ -22,7 +22,7 @@ const free = async (): Promise<number> => {
 
 type Json = Record<string, any>;
 
-async function core(t: { after(fn: () => unknown): void }) {
+async function core(t: { after(fn: () => unknown): void }, more: Partial<ConnectCoreOptions> = {}) {
   const known = new Map<string, Service>();
   const publisher = {
     start: async () => undefined,
@@ -40,6 +40,7 @@ async function core(t: { after(fn: () => unknown): void }) {
     newsPort,
     publisher,
     sources: [{ id: 'bs9000', name: 'BeoSound 9000', discs: true }, { id: 'turntable', name: 'Platenspeler' }],
+    ...more,
   });
   await product.start();
   t.after(() => product.stop());
@@ -254,4 +255,24 @@ test('a port that is taken ends the start, and leaves nothing open', async (t) =
   const third = new ConnectCore({ name: 'Keuken', serial: '90000002', address: '127.0.0.1', port, apiPort: older, newsPort, publisher });
   await assert.rejects(third.start(), { code: 'EADDRINUSE' });
   await assert.rejects(fetch(`http://127.0.0.1:${older}/`));
+});
+
+test('speakers on the USB socket are there with a side each, and lead to the pair itself', async (t) => {
+  const { get } = await core(t, { speakers: { type: 'Beolab 50', serial: '90000060' } });
+  const { items } = await get('output/speakers');
+  assert.deepEqual(items.map(({ id, type, outputType, status, serialNumber }: Json) => [id, type, outputType, status, serialNumber]), [
+    ['usb_speaker_90000060_0', 'Beolab 50', 'usb', 'online', '90000060'],
+    ['usb_speaker_90000060_1', 'Beolab 50', 'usb', 'online', ''],
+  ]);
+  assert.ok(items.every(({ isConfigurable }: Json) => isConfigurable === false), 'the picture of the product stays');
+
+  const active = await get('sound/speakergroup/active');
+  assert.deepEqual(items[0].speakerGroups, [active['id']]);
+  const group = await get(`sound/speakergroup/${active['id']}`);
+  assert.deepEqual(group['items'].map(({ id, role }: Json) => [id, role]), [['usb_speaker_90000060_0', 'LeftFront'], ['usb_speaker_90000060_1', 'RightFront']]);
+});
+
+test('without speakers there is no page about them', async (t) => {
+  const { api } = await core(t);
+  for (const page of ['output/speakers', 'sound/speakergroup', 'sound/speakergroup/active']) assert.equal((await fetch(`${api}/${page}`)).status, 404, page);
 });
