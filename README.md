@@ -35,7 +35,7 @@ await room.listen('3051.1293042.12345678@products.bang-olufsen.com', 'beoradio')
 await room.leave();
 ```
 
-Take the product and the source from the `source` news of a `WebProduct` (below): `jid`, and `id` up to the colon. Only a source with `shareable` is meant for others; one with content protection is not.
+Take the product and the source from the `source` news of a `WebProduct` (below): `jid`, and `id` up to the colon. Only a source with `shareable` can be listened to: one without content protection, or the line input of a product, which has the label `PROPRIETARY` though its audio is plain. Other sources with that label, such as streaming services, are left alone.
 
 To play from a room to other products:
 

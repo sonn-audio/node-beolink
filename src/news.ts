@@ -48,7 +48,9 @@ export function readNews(message: unknown, origin: string): ProductNews | null {
       const type = pickString(asRecord(source?.sourceType)?.type);
       const category = pickString(source?.category);
       const schemes = asRecord(source?.contentProtection)?.schemeList;
-      const shareable = source?.linkable === true && Array.isArray(schemes) && schemes.length > 0 && schemes.every((scheme) => scheme === 'NONE');
+      // A line input is the one thing with a label that a room takes; see `LINE_IN` in room.ts.
+      const open = type === 'LINE IN' ? ['NONE', 'PROPRIETARY'] : ['NONE'];
+      const shareable = source?.linkable === true && Array.isArray(schemes) && schemes.length > 0 && schemes.every((scheme) => open.includes(scheme));
       const jid = pickString(data.primaryJid) ?? pickString(asRecord(source?.product)?.jid);
       return drop<News<'source'>>({
         type: 'source',

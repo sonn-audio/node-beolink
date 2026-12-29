@@ -12,6 +12,13 @@ import { escapeXml, textOf } from './xml.js';
 // What the products of this generation state, in line with the `ver` we announce.
 const FEATURES = ['jid\\20escaping', 'beocore.player.1', 'beocore.tunnel.1', 'beocore.product.1', 'beocore.configuration.1', 'beocore.notifications.1'];
 
+/**
+ * The line input of a product. It carries the label PROPRIETARY, and only goes to who states that. We state it for
+ * this one alone: what is connected there is the owner's own. The services with that label are left as they are.
+ */
+const LINE_IN = 'linein';
+const SCHEMES = ['NONE', 'PROPRIETARY'];
+
 /** A product waits this long at most for the source it chose. */
 const CHOICE_TIMEOUT = 6000;
 
@@ -133,11 +140,11 @@ export class Room extends EventEmitter<RoomEvents> {
     await this.withKeeper(async (connection) => {
       const { revision, products } = parseConfiguration(await connection.request('set', CONFIGURATION_REQUEST));
       const entry = products.get(this.jid);
-      if (entry?.name === this.product.name && entry.renderDelayMs === this.renderDelayMs && isDeepStrictEqual(entry.sources, this.sources)) return;
+      if (entry?.name === this.product.name && entry.renderDelayMs === this.renderDelayMs && isDeepStrictEqual([entry.schemes, entry.sources], [SCHEMES, this.sources])) return;
       // Without a single revision this was not the configuration, and writing would be a guess.
       if (!revision) throw new Error('the shared configuration could not be read');
-      if (entry) await this.configure(connection, 'Erase', entry.revision, entry.sources);
-      await this.configure(connection, 'Insert', revision + 1, this.sources);
+      if (entry) await this.configure(connection, 'Erase', entry.revision, entry);
+      await this.configure(connection, 'Insert', revision + 1, { schemes: SCHEMES, sources: this.sources });
     });
   }
 
@@ -145,7 +152,7 @@ export class Room extends EventEmitter<RoomEvents> {
   async unregister(): Promise<void> {
     await this.withKeeper(async (connection) => {
       const entry = parseConfiguration(await connection.request('set', CONFIGURATION_REQUEST)).products.get(this.jid);
-      if (entry) await this.configure(connection, 'Erase', entry.revision, entry.sources);
+      if (entry) await this.configure(connection, 'Erase', entry.revision, entry);
     });
   }
 
@@ -332,8 +339,8 @@ export class Room extends EventEmitter<RoomEvents> {
     }
   }
 
-  private async configure(connection: Connection, action: 'Insert' | 'Erase', revision: number, sources: SourceEntry[]): Promise<void> {
-    const request = registrationRequest(action, { product: this.product, revision, renderDelayMs: this.renderDelayMs, sources });
+  private async configure(connection: Connection, action: 'Insert' | 'Erase', revision: number, { schemes, sources }: { schemes: string[]; sources: SourceEntry[] }): Promise<void> {
+    const request = registrationRequest(action, { product: this.product, revision, renderDelayMs: this.renderDelayMs, schemes, sources });
     const answer = await connection.request('set', request);
     if (textOf(answer, 'accepted') !== '1') throw new Error(`${connection.remote} did not accept our entry`);
   }
@@ -438,7 +445,8 @@ export class Room extends EventEmitter<RoomEvents> {
 
   /** Asks the leader for its audio. Resolves with the id of the connection. */
   private async ask({ connection, leader, source }: Current): Promise<string> {
-    const schemes = '<?xml version="1.0" encoding="utf-8"?>\n<CpCapabilities><ProtectionSchemes><Scheme>NONE</Scheme></ProtectionSchemes></CpCapabilities>';
+    const known = source === LINE_IN ? SCHEMES : ['NONE'];
+    const schemes = `<?xml version="1.0" encoding="utf-8"?>\n<CpCapabilities><ProtectionSchemes>${known.map((scheme) => `<Scheme>${scheme}</Scheme>`).join('')}</ProtectionSchemes></CpCapabilities>`;
     const answer = await connection.request(
       'set',
       `<Connect xmlns="beocore.player.1"><sourceId>${escapeXml(source)}</sourceId><connectionInfo>FPS://${hostOf(this.product)}</connectionInfo><contentProtectionInfo>${escapeXml(schemes)}</contentProtectionInfo><uniqueSourceId><source>${escapeXml(source)}</source><jid>${escapeXml(leader)}</jid></uniqueSourceId></Connect>`,

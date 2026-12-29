@@ -12,13 +12,15 @@ export interface Registration {
   revision: number;
   /** How long this product needs to make sound out of audio. */
   renderDelayMs: number;
+  /** The labels on audio this product takes. A leader refuses it for the others, and does not offer it as a listener. */
+  schemes?: string[];
   /** What others can take from this product. */
   sources?: SourceEntry[];
 }
 
 const key = (text: string): string => escapeXml(text.replaceAll('%', '%25').replaceAll('.', '%2E'));
 
-export function registrationRequest(action: 'Insert' | 'Erase', { product, revision, renderDelayMs, sources = [] }: Registration): string {
+export function registrationRequest(action: 'Insert' | 'Erase', { product, revision, renderDelayMs, schemes = ['NONE'], sources = [] }: Registration): string {
   if (!Number.isSafeInteger(revision) || revision < 1) throw new Error('the revision is a whole number above zero');
   const stamp = `<item name="_revision"><data>${revision}</data></item>`;
   const value = (name: string, data: string | number) => `<item name="${name}"><data>${escapeXml(String(data))}</data>${stamp}</item>`;
@@ -50,7 +52,7 @@ export function registrationRequest(action: 'Insert' | 'Erase', { product, revis
       value('RenderDelayMs#1', renderDelayMs),
       group(
         'Render#1',
-        group('Fps#1', group('ContentProtection#1', group('Schemes#1', value('Scheme#1', 'NONE'))), version),
+        group('Fps#1', group('ContentProtection#1', group('Schemes#1', ...schemes.map((scheme, i) => value(i ? `Scheme#1_${i}` : 'Scheme#1', scheme)))), version),
         group('Multiroom#1', group('SupportedExperiences#1', value('SupportedExperience#1', 'join'), value('SupportedExperience#1_1', 'expand'))),
       ),
       group('Fps#1', version),
@@ -69,6 +71,7 @@ export interface RegisteredProduct {
   name: string;
   renderDelayMs: number;
   revision: number;
+  schemes: string[];
   /** In the order the products show them. */
   sources: SourceEntry[];
 }
@@ -96,10 +99,11 @@ export function parseConfiguration(xml: string): Configuration {
     if (name === '_revision') use(Number(value));
     if (!jid) return;
     let product = configuration.products.get(jid);
-    if (!product) configuration.products.set(jid, (product = { name: '', renderDelayMs: 0, revision: 0, sources: [] }));
+    if (!product) configuration.products.set(jid, (product = { name: '', renderDelayMs: 0, revision: 0, schemes: [], sources: [] }));
     if (name === '_revision') product.revision = Math.max(product.revision, Number(value) || 0);
     else if (path.length === 3 && name === 'Name#1') product.name = value;
     else if (path.length === 3 && name === 'RenderDelayMs#1') product.renderDelayMs = Number(value) || 0;
+    else if (path.slice(2, -1).join('/') === 'Render#1/Fps#1/ContentProtection#1/Schemes#1') product.schemes.push(value);
     else if (path.length > 4 && path[2] === 'Sources#1') {
       const slot = path[3]!;
       let source = product.sources.find((one) => one.slot === slot);

@@ -89,6 +89,7 @@ async function house() {
       audio.send(packet, beolink.ports.audio, ADDRESS);
     };
     const asked: string[] = [];
+    const labels: string[] = [];
     connection.on('request', ({ id, element, body }) => {
       asked.push(element);
       if (element !== 'Connect') return connection.reply(id, `<${element}/>`);
@@ -100,11 +101,12 @@ async function house() {
       send(-30_000_000_000n); // left over from before
       send(); // audio can be ahead of the answer
       setTimeout(() => connection.reply(id, `<Connect xmlns="beocore.player.1"><connectionId>${jid}</connectionId></Connect>`), 20);
+      labels.push(textOf(body, 'contentProtectionInfo')!.match(/(?<=<Scheme>)\w+/g)!.join());
       assert.equal(textOf(body, 'connectionInfo')?.startsWith('FPS://BLC-'), true);
     });
     connection.start();
     const invite = () => connection.request('set', `<ConnectRequest xmlns="beocore.player.1"><uniqueSourceId><source>beoradio</source><jid>${LEADER}</jid></uniqueSourceId></ConnectRequest>`);
-    return { connection, invite, send, asked, close: () => { audio.close(); connection.end(); } };
+    return { connection, invite, send, asked, labels, close: () => { audio.close(); connection.end(); } };
   };
   return { beolink, play, writes, closed, close: async () => { await beolink.stop(); keeper.close(); } };
 }
@@ -293,6 +295,10 @@ test('a room listens along without being invited, and says so when it is refused
   leader.send();
   while (heard.length < 2) await once(room, 'audio');
   assert.deepEqual(heard.map(({ sampleRate }) => sampleRate), [48_000, 48_000]);
+  // The line input is taken with its label. What comes from a service is not.
+  await room.listen(LEADER, 'linein');
+  await room.listen(LEADER, 'spotify');
+  assert.deepEqual(leader.labels, ['NONE', 'NONE,PROPRIETARY', 'NONE']);
   await room.leave();
   assert.deepEqual([room.session, leader.asked.slice(-2)], [null, ['Disconnect', '_notification-unsubscribe']]);
   leader.close();

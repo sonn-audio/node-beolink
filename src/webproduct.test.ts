@@ -34,6 +34,16 @@ test('what a product says is read: source, track, station, time and volume', () 
   assert.equal(readNews('x', ORIGIN), null);
 });
 
+test('a source is for others when it is open, or the line input', () => {
+  const shareable = (type: string, scheme: string, linkable = true) => {
+    const source = { id: 'x:1.2.3@x', sourceType: { type }, linkable, contentProtection: { schemeList: [scheme] } };
+    const news = readNews(said('SOURCE', { primaryExperience: { source } }), ORIGIN);
+    return news?.type === 'source' && news.source?.shareable === true;
+  };
+  assert.deepEqual([shareable('BEO RADIO', 'NONE'), shareable('LINE IN', 'PROPRIETARY')], [true, true]);
+  assert.deepEqual([shareable('SPOTIFY', 'PROPRIETARY'), shareable('LINE IN', 'BLOCK'), shareable('LINE IN', 'NONE', false)], [false, false, false]);
+});
+
 test('a product is followed, over a lost connection, and does what it is asked', async (t) => {
   const asked: string[] = [];
   const ears: ServerResponse[] = [];
