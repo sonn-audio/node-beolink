@@ -14,11 +14,13 @@ import { escapeXml, textOf, unescapeXml } from './xml.js';
 const FEATURES = ['jid\\20escaping', 'beocore.player.1', 'beocore.tunnel.1', 'beocore.product.1', 'beocore.configuration.1', 'beocore.notifications.1'];
 
 /**
- * The line input of a product. It carries the label PROPRIETARY, and only goes to who states that. We state it for
- * this one alone: what is connected there is the owner's own. The services with that label are left as they are.
+ * A product sends a source only to who states the label it carries. What comes is the same plain audio for each: the
+ * inputs of a television have DECIMATE, the line input of a product PROPRIETARY. The streaming services have that one
+ * too and are left as they are, so it is stated for the line input alone.
  */
 const LINE_IN = 'linein';
-const SCHEMES = ['NONE', 'PROPRIETARY'];
+const LABELS = ['NONE', 'DECIMATE'];
+const SCHEMES = [...LABELS, 'PROPRIETARY'];
 
 /** Half a second of packets without two in a row: then it is taken to be the usual rate. */
 const MOST_WAITING = 20;
@@ -525,7 +527,7 @@ export class Room extends EventEmitter<RoomEvents> {
 
   /** Asks the leader for its audio. Resolves with the id of the connection. */
   private async ask({ connection, leader, source }: Current): Promise<string> {
-    const known = source === LINE_IN ? SCHEMES : ['NONE'];
+    const known = source === LINE_IN ? SCHEMES : LABELS;
     const schemes = `<?xml version="1.0" encoding="utf-8"?>\n<CpCapabilities><ProtectionSchemes>${known.map((scheme) => `<Scheme>${scheme}</Scheme>`).join('')}</ProtectionSchemes></CpCapabilities>`;
     const answer = await connection.request(
       'set',

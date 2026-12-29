@@ -41,7 +41,7 @@ test('a source is for others when it is open, or the line input', () => {
     const news = readNews(said('SOURCE', { primaryExperience: { source } }), ORIGIN);
     return news?.type === 'source' && news.source?.shareable === true;
   };
-  assert.deepEqual([shareable('BEO RADIO', 'NONE'), shareable('LINE IN', 'PROPRIETARY')], [true, true]);
+  assert.deepEqual([shareable('BEO RADIO', 'NONE'), shareable('LINE IN', 'PROPRIETARY'), shareable('HDMI', 'DECIMATE')], [true, true, true]);
   assert.deepEqual([shareable('SPOTIFY', 'PROPRIETARY'), shareable('LINE IN', 'BLOCK'), shareable('LINE IN', 'NONE', false)], [false, false, false]);
 });
 

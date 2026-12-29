@@ -104,8 +104,8 @@ function readSource(source: Record<string, unknown>): ProductSource {
   const product = asRecord(source.product);
   const type = pickString(asRecord(source.sourceType)?.type) ?? undefined;
   const schemes = asRecord(source.contentProtection)?.schemeList;
-  // A line input is the one thing with a label that a room takes; see `LINE_IN` in room.ts.
-  const open = type === 'LINE IN' ? ['NONE', 'PROPRIETARY'] : ['NONE'];
+  // What a room states to a product; see `LINE_IN` in room.ts.
+  const open = type === 'LINE IN' ? ['NONE', 'DECIMATE', 'PROPRIETARY'] : ['NONE', 'DECIMATE'];
   const shareable = source.linkable === true && Array.isArray(schemes) && schemes.length > 0 && schemes.every((scheme) => open.includes(scheme));
   return drop<ProductSource>({
     name: pickString(source.friendlyName) ?? pickString(source.name) ?? undefined,

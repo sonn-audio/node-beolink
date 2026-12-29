@@ -391,7 +391,7 @@ test('a room listens along without being invited, and says so when it is refused
   // The line input is taken with its label. What comes from a service is not.
   await room.listen(LEADER, 'linein');
   await room.listen(LEADER, 'spotify');
-  assert.deepEqual(leader.labels, ['NONE', 'NONE,PROPRIETARY', 'NONE']);
+  assert.deepEqual(leader.labels, ['NONE,DECIMATE', 'NONE,DECIMATE,PROPRIETARY', 'NONE,DECIMATE']);
   await room.leave();
   assert.deepEqual([room.session, leader.asked.slice(-2)], [null, ['Disconnect', '_notification-unsubscribe']]);
   leader.close();
