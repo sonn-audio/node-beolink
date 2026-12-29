@@ -19,6 +19,9 @@ const FEATURES = ['jid\\20escaping', 'beocore.player.1', 'beocore.tunnel.1', 'be
 const LINE_IN = 'linein';
 const SCHEMES = ['NONE', 'PROPRIETARY'];
 
+/** Half a second of packets without two in a row: then it is taken to be the usual rate. */
+const MOST_WAITING = 20;
+
 /** A product waits this long at most for the source it chose. */
 const CHOICE_TIMEOUT = 6000;
 
@@ -76,8 +79,8 @@ interface Current extends Session {
   id: string | null;
   sequence: FpsSequence;
   sampleRate: number | null;
-  /** The first packet waits for the second: only the time between them tells the rate. */
-  first: AudioChunk | null;
+  /** The first packets wait for two in a row: only the time between those tells the rate. */
+  first: AudioChunk[];
   last: FpsPacket | null;
   /** The leader has named us among its listeners. */
   listed: boolean;
@@ -313,15 +316,10 @@ export class Room extends EventEmitter<RoomEvents> {
     const { last } = current;
     current.last = packet;
     if (last && !missing) current.sampleRate = rateOf(last, packet) ?? current.sampleRate;
-    const chunk = { ...packet, missing, playAt, sampleRate: current.sampleRate ?? FPS_FORMAT.sampleRate };
-    if (!last) {
-      current.first = chunk;
-      return;
-    }
-    const { first } = current;
-    current.first = null;
-    if (first) this.hand(current, { ...first, sampleRate: chunk.sampleRate });
-    this.hand(current, chunk);
+    const sampleRate = current.sampleRate ?? FPS_FORMAT.sampleRate;
+    current.first.push({ ...packet, missing, playAt, sampleRate });
+    if (current.sampleRate === null && current.first.length < MOST_WAITING) return;
+    for (const chunk of current.first.splice(0)) this.hand(current, { ...chunk, sampleRate });
   }
 
   private hand(current: Current, chunk: AudioChunk): void {
@@ -430,7 +428,7 @@ export class Room extends EventEmitter<RoomEvents> {
     try {
       await Promise.all([this.leave(), this.stopPlaying()]);
       const connection = invited && leader === invited.remote ? invited : await this.link.connect(leader, this.jid);
-      mine = { leader, source, connection, address: connection.address, id: null, sequence: new FpsSequence(), sampleRate: null, first: null, last: null, listed: false, early: [] };
+      mine = { leader, source, connection, address: connection.address, id: null, sequence: new FpsSequence(), sampleRate: null, first: [], last: null, listed: false, early: [] };
       this.current = mine;
       await connection.request(
         'set',

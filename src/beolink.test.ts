@@ -79,7 +79,8 @@ async function house() {
     const audio = createSocket('udp4');
     let sequence = 0;
     const begin = process.hrtime.bigint();
-    const send = (early = 2_000_000_000n) => {
+    const send = (early = 2_000_000_000n, lost = 0) => {
+      sequence += lost;
       const packet = Buffer.alloc(32 + 4248);
       packet.writeUInt16BE(0x1234, 0);
       packet.writeUInt16BE(sequence++, 2);
@@ -191,6 +192,25 @@ test('a leader that goes away ends the session', async () => {
   leader.close();
   await ended;
   assert.equal(room.session, null);
+  await close();
+});
+
+test('a packet that goes missing at the start does not make it another rate', async () => {
+  const { beolink, play, close } = await house();
+  const room = beolink.addRoom({ name: 'Zolder', serial: '90000008' });
+  await room.register();
+  const leader = await play(room.jid, 100, 48_000);
+  const heard: AudioChunk[] = [];
+  room.on('audio', (chunk) => heard.push(chunk));
+  leader.invite();
+  await once(room, 'session');
+  leader.send(undefined, 2);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(heard.length, 0);
+  leader.send();
+  while (heard.length < 3) await once(room, 'audio');
+  assert.deepEqual(heard.map(({ missing, sampleRate }) => [missing, sampleRate]), [[0, 48_000], [2, 48_000], [0, 48_000]]);
+  leader.close();
   await close();
 });
 
