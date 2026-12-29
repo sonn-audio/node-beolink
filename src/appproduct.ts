@@ -97,6 +97,8 @@ export class AppProduct extends EventEmitter<AppProductEvents> {
   private track: AppTrack | null = null;
   private state: AppState = 'stop';
   private position = 0;
+  /** When what plays began, as the products write it. */
+  private since = '';
   private level = 0;
   private muted = false;
   private checking = false;
@@ -167,6 +169,7 @@ export class AppProduct extends EventEmitter<AppProductEvents> {
     const started = this.state === 'stop' && state !== 'stop';
     const changed = chosen?.id !== this.source?.id || started || (state === 'stop' && this.state !== 'stop') || JSON.stringify(leader ?? null) !== JSON.stringify(this.leader);
     const sameTrack = JSON.stringify(track ?? null) === JSON.stringify(this.track);
+    if (!this.since || state === 'stop' || this.state === 'stop') this.since = new Date().toISOString().replace('Z', '000');
     this.source = chosen;
     this.leader = leader ?? null;
     this.state = state;
@@ -228,7 +231,7 @@ export class AppProduct extends EventEmitter<AppProductEvents> {
   setListeners({ available, playing }: { available: string[]; playing: string[] }): void {
     if (JSON.stringify(this.others) === JSON.stringify({ available, playing })) return;
     this.others = { available, playing };
-    this.tell(this.sourceNews());
+    if (this.primary()) this.tell(['SOURCE_EXPERIENCE_CHANGED', 'source', { primaryExperience: this.heard() }]);
   }
 
   private follow(response: ServerResponse): void {
@@ -288,7 +291,7 @@ export class AppProduct extends EventEmitter<AppProductEvents> {
         else this.emit('off');
         return null;
       }
-      const listener = asRecord(sent['listener'])['jid'];
+      const listener = asRecord(sent['listener'] ?? sent['Listener'])['jid'];
       if (typeof listener !== 'string') return undefined;
       if (listener !== this.jid) this.emit('join', listener);
       return sent;
@@ -388,6 +391,18 @@ export class AppProduct extends EventEmitter<AppProductEvents> {
     };
   }
 
+  /** What plays, as the news has it: with those that hear it as a plain list, the room itself last. */
+  private heard(): object {
+    const source = this.playing();
+    if (!source) return {};
+    return {
+      source: this.leader ? this.describeLeader(this.leader) : this.describe(source),
+      listener: this.leader ? [this.jid, this.leader.jid] : [...this.others.playing, this.jid],
+      lastUsed: this.since,
+      state: this.state,
+    };
+  }
+
   private experience(): Record<string, unknown> {
     const source = this.playing();
     if (!source) return { source: {} };
@@ -421,7 +436,7 @@ export class AppProduct extends EventEmitter<AppProductEvents> {
 
   private sourceNews(): News {
     const primary = this.primary();
-    return ['SOURCE', 'source', primary ? { primary: primary.id, primaryJid: primary.jid, primaryExperience: this.experience() } : {}];
+    return ['SOURCE', 'source', primary ? { primary: primary.id, primaryJid: primary.jid, primaryExperience: this.heard() } : {}];
   }
 
   private trackNews(): News {

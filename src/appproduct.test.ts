@@ -175,3 +175,22 @@ test('the app is offered what can play along with the room, and its choice there
   await fetch(experience, { method: 'DELETE' });
   assert.deepEqual(asked, [`join ${one}`, `leave ${two}`, 'off', 'off']);
 });
+
+test('the open news names those that play along as a plain list', async (t) => {
+  const { product, origin } = await room(t);
+  const other = '2797.1293039.90000011@products.bang-olufsen.com';
+  product.setPlaying({ source: null, state: 'play' });
+  const reader = (await fetch(`${origin}/BeoNotify/Notifications`)).body!.getReader();
+  t.after(() => reader.cancel());
+  let text = '';
+  const until = async (word: string) => {
+    while (!text.includes(word)) text += new TextDecoder().decode((await reader.read()).value);
+  };
+  await until('SOFTWARE_UPDATE_STATE');
+  product.setListeners({ available: [other], playing: [other] });
+  await until('SOURCE_EXPERIENCE_CHANGED');
+  await until(other);
+  const news = text.split('\r\n').filter((line) => line.startsWith('{')).map((line) => JSON.parse(line).notification);
+  assert.deepEqual(news.find(({ type }) => type === 'SOURCE').data.primaryExperience.listener, [product.jid]);
+  assert.deepEqual(news.find(({ type }) => type === 'SOURCE_EXPERIENCE_CHANGED').data.primaryExperience.listener, [other, product.jid]);
+});
