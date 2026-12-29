@@ -88,7 +88,7 @@ test('a product is followed, over a lost connection, and does what it is asked',
   await once(product, 'news');
   assert.deepEqual([product.level, product.maximum], [21, 90]);
   await Promise.all([product.setLevel(50), product.setLevel(60), product.stepLevel(60)]);
-  assert.equal(product.level, 90);
+  assert.deepEqual([product.level, product.asked?.level], [90, 90]);
   await product.command('next');
   await product.command('join', 'a b');
   await assert.rejects(product.command('pause'), /http 404/);

@@ -7,6 +7,8 @@ const RETRY_LEAST = 200;
 const RETRY_MOST = 2000;
 /** Asked for in seconds, as the app does: without it a product closes the connection after five minutes. */
 const KEEP_OPEN = 86_400;
+/** After it was given a level, a product may still tell of the levels before that for this long. */
+const LEVEL_SETTLES = 1000;
 /** The app itself fills a queue in parts, with a breath in between. */
 const QUEUE_PART = 25;
 const QUEUE_BREATH = 100;
@@ -56,6 +58,8 @@ export class WebProduct extends EventEmitter<ProductEvents> {
   level: number | null = null;
   /** The top of its scale, once the product has told it. */
   maximum: number | null = null;
+  /** The level it was last given here, and when (`Date.now()`). */
+  asked: { level: number; at: number } | null = null;
   private abort: AbortController | null = null;
   private retry: NodeJS.Timeout | null = null;
   private failures = 0;
@@ -150,7 +154,12 @@ export class WebProduct extends EventEmitter<ProductEvents> {
   /** Up or down from where it is, up to `most`. */
   async stepLevel(by: number, most = Infinity): Promise<void> {
     if (this.level === null) await this.readLevel();
-    await this.setLevel(Math.min(most, (this.wanted ?? this.level!) + by));
+    await this.setLevel(Math.min(most, (this.wanted ?? this.settling ?? this.level!) + by));
+  }
+
+  /** The level it is going to, just after it was given. */
+  private get settling(): number | null {
+    return this.asked && Date.now() - this.asked.at < LEVEL_SETTLES ? this.asked.level : null;
   }
 
   private within(level: number): number {
@@ -162,8 +171,10 @@ export class WebProduct extends EventEmitter<ProductEvents> {
       let sent: number | null = null;
       while (this.wanted !== null && this.wanted !== sent) {
         sent = this.wanted;
+        this.asked = { level: sent, at: Date.now() };
         await this.request('PUT', 'Sound/Volume/Speaker/Level', { level: sent });
         this.level = sent;
+        this.asked = { level: sent, at: Date.now() };
       }
     } finally {
       this.wanted = null;
