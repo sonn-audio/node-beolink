@@ -85,6 +85,8 @@ test('the shared configuration is read, with the revision of what is gone and of
   const deleted = '<deleted><item name="Devices#1"><item name="x"><data>9</data></item></item></deleted>';
   const read = (after: string) => parseConfiguration(`<Subscribe><config>${devices}${list}${after}<version>1</version></Subscribe>`);
   assert.deepEqual([...read('').products], [[jidOf(product), { name: 'Eet & leef', renderDelayMs: 40, revision: 7 }]]);
+  const offering = registrationRequest('Insert', { product, revision: 8, renderDelayMs: 40, source: 'Music & more' });
+  assert.deepEqual(parseConfiguration(offering).products.get(jidOf(product)), { name: 'Eet & leef', renderDelayMs: 40, revision: 8, source: 'Music & more' });
   assert.deepEqual([read('').revision, read(deleted).revision, read(deleted).products.size], [8, 9, 1]);
   assert.deepEqual(parseConfiguration('<Subscribe><config></config></Subscribe>'), { revision: 0, products: new Map() });
 });

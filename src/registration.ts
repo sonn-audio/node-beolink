@@ -11,16 +11,33 @@ export interface Registration {
   revision: number;
   /** How long this product needs to make sound out of audio. */
   renderDelayMs: number;
+  /** The name of the source others can take from this product, `music`. Without it there is none. */
+  source?: string;
 }
 
 const key = (text: string): string => escapeXml(text.replaceAll('%', '%25').replaceAll('.', '%2E'));
 
-export function registrationRequest(action: 'Insert' | 'Erase', { product, revision, renderDelayMs }: Registration): string {
+export function registrationRequest(action: 'Insert' | 'Erase', { product, revision, renderDelayMs, source }: Registration): string {
   if (!Number.isSafeInteger(revision) || revision < 1) throw new Error('the revision is a whole number above zero');
   const stamp = `<item name="_revision"><data>${revision}</data></item>`;
   const value = (name: string, data: string | number) => `<item name="${name}"><data>${escapeXml(String(data))}</data>${stamp}</item>`;
   const group = (name: string, ...items: string[]) => `<item name="${name}">${items.join('')}</item>`;
+  const empty = (name: string) => group(name, value('^emptyValue', 'true'), stamp);
   const version = group('StreamingVersions#1', value('Ver#1', 1));
+
+  const sourceEntry = (name: string) => [
+    value('Category#1', 'MUSIC'),
+    group('ContentProtection#1', group('Schemes#1', value('Scheme#1', 'NONE'))),
+    empty('EmbeddedBinary#1'),
+    value('InUse#1', 'true'),
+    value('Index#1', 1),
+    value('Linkable#1', 'true'),
+    value('Name#1', name),
+    value('ProductName#1', product.name),
+    empty('Profile#1'),
+    group('SourceType#1', value('Type#1', 'MUSIC')),
+    group('UniqueSourceId#1', value('Jid#1', jidOf(product).replaceAll('.', '%2E')), value('Source#1', 'music')),
+  ];
 
   const entry = group(
     'Devices#1',
@@ -36,7 +53,8 @@ export function registrationRequest(action: 'Insert' | 'Erase', { product, revis
         group('Multiroom#1', group('SupportedExperiences#1', value('SupportedExperience#1', 'join'), value('SupportedExperience#1_1', 'expand'))),
       ),
       group('Fps#1', version),
-      group('Integrate#1', value('Role#1', 'none'), group('Jid#1', value('^emptyValue', 'true'), stamp)),
+      group('Integrate#1', value('Role#1', 'none'), empty('Jid#1')),
+      ...(source ? [group('Sources#1', group('TP1', ...sourceEntry(source)))] : []),
     ),
   );
   return `<${action} xmlns="beocore.configuration.1"><config>${entry}</config><version>1</version></${action}>`;
@@ -50,6 +68,7 @@ export interface RegisteredProduct {
   name: string;
   renderDelayMs: number;
   revision: number;
+  source?: string;
 }
 
 export interface Configuration {
@@ -79,6 +98,7 @@ export function parseConfiguration(xml: string): Configuration {
     if (name === '_revision') product.revision = Math.max(product.revision, Number(value) || 0);
     else if (path.length === 3 && name === 'Name#1') product.name = value;
     else if (path.length === 3 && name === 'RenderDelayMs#1') product.renderDelayMs = Number(value) || 0;
+    else if (path.length === 5 && path[2] === 'Sources#1' && path[3] === 'TP1' && name === 'Name#1') product.source = value;
   };
   for (const [, tag, name, text] of xml.matchAll(/<(\/?[\w:.-]+)(?:\s+name="([^"]*)")?[^>]*>([^<]*)/g)) {
     if (tag === 'item') path.push(decodeKey(unescapeXml(name ?? '')));

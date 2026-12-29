@@ -60,6 +60,8 @@ The products share one configuration, and one of them keeps it (`_beoconfig._tcp
 
 **This writes to the configuration of real products.** Unregister a room you no longer use.
 
+A BeoVision Eclipse only plays along with a room that offers a source there: `addRoom({ name, serial }, { source: 'Music' })`. Without it the television accepts the invitation and then does nothing. A BeoSound Shape does not mind.
+
 Every value in the configuration has a revision number, which counts up for the whole house. `register` reads the configuration first and takes the next one. It writes nothing when the room is already there as it should be.
 
 ## A product itself
@@ -90,7 +92,7 @@ await shape.stepLevel(-2);
 |---|---|
 | Finding products, being found | works with real products |
 | Registering, session, audio | works with a BeoSound Core as leader and a BeoVision Eclipse as keeper |
-| Playing to other products | works with a BeoSound Shape; one product at a time so far |
+| Playing to other products | works with a BeoSound Shape and a BeoVision Eclipse; one product at a time so far |
 | Following the PTP clock | works with a real product as master |
 | Several rooms on one address | works; a leader sends one stream to an address, and names only one of the rooms there as listener |
 | Mozart products (Beosound Level, Balance, ...) as leader | not tried; expected to use this same transport for older listeners |

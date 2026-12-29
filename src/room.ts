@@ -54,6 +54,8 @@ interface Current extends Session {
 export interface RoomOptions {
   /** Whether other products can play to this room. The default is true; a room that only plays to others turns them away. */
   listens?: boolean;
+  /** The name of the source the room offers in the shared configuration. Without it others see a room without sources. */
+  source?: string;
 }
 
 /** @internal */
@@ -101,11 +103,11 @@ export class Room extends EventEmitter<RoomEvents> {
     await this.withKeeper(async (connection) => {
       const { revision, products } = parseConfiguration(await connection.request('set', CONFIGURATION_REQUEST));
       const entry = products.get(this.jid);
-      if (entry?.name === this.product.name && entry.renderDelayMs === this.renderDelayMs) return;
+      if (entry?.name === this.product.name && entry.renderDelayMs === this.renderDelayMs && entry.source === this.options.source) return;
       // Without a single revision this was not the configuration, and writing would be a guess.
       if (!revision) throw new Error('the shared configuration could not be read');
-      if (entry) await this.configure(connection, 'Erase', entry.revision);
-      await this.configure(connection, 'Insert', revision + 1);
+      if (entry) await this.configure(connection, 'Erase', entry.revision, entry.source);
+      await this.configure(connection, 'Insert', revision + 1, this.options.source);
     });
   }
 
@@ -113,7 +115,7 @@ export class Room extends EventEmitter<RoomEvents> {
   async unregister(): Promise<void> {
     await this.withKeeper(async (connection) => {
       const entry = parseConfiguration(await connection.request('set', CONFIGURATION_REQUEST)).products.get(this.jid);
-      if (entry) await this.configure(connection, 'Erase', entry.revision);
+      if (entry) await this.configure(connection, 'Erase', entry.revision, entry.source);
     });
   }
 
@@ -227,8 +229,8 @@ export class Room extends EventEmitter<RoomEvents> {
     }
   }
 
-  private async configure(connection: Connection, action: 'Insert' | 'Erase', revision: number): Promise<void> {
-    const request = registrationRequest(action, { product: this.product, revision, renderDelayMs: this.renderDelayMs });
+  private async configure(connection: Connection, action: 'Insert' | 'Erase', revision: number, source?: string): Promise<void> {
+    const request = registrationRequest(action, { product: this.product, revision, renderDelayMs: this.renderDelayMs, ...(source ? { source } : {}) });
     const answer = await connection.request('set', request);
     if (textOf(answer, 'accepted') !== '1') throw new Error(`${connection.remote} did not accept our entry`);
   }
