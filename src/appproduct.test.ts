@@ -286,7 +286,8 @@ test('the app reads the queue from a hundred before what plays, page by page, an
   product.on('command', (command) => commands.push(command));
   const send = async (method: string, href: string, body?: object) => (await fetch(new URL(href, base), { method, ...(body ? { body: JSON.stringify(body) } : {}) })).status;
   const links = early.playQueueItem[3]!._links!;
-  assert.equal(await send('POST', early._links['/relation/playpointer']!.href, { playPointer: { playQueueItemId: 'q/5' } }), 200);
+  assert.equal(await send('POST', early._links['/relation/playpointer']!.href, { playPointer: { playQueueItemId: 'q/5', position: 0 } }), 200);
+  assert.equal(await send('POST', './PlayPointer', { playPointer: { playQueueItemId: 'q/5', position: 30 } }), 404);
   assert.equal(await send('DELETE', links['/relation/delete']!.href), 200);
   assert.equal(await send('POST', links['/relation/move']!.href.replace('{movebeforeid}', encodeURIComponent('q/1')), {}), 200);
   assert.equal(await send('POST', links['/relation/move']!.href.replace('{movebeforeid}', ''), {}), 200);

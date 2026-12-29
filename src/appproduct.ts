@@ -434,7 +434,8 @@ export class AppProduct extends EventEmitter<AppProductEvents> {
   private changeQueue(method: string, page: string, sent: Record<string, unknown>, before: string | null): object | null | undefined {
     if (page === 'PlayPointer' && method !== 'DELETE') {
       const { playQueueItemId: id, position } = asRecord(sent['playPointer']);
-      if (typeof id !== 'string' || typeof position === 'number') return undefined;
+      // A tap on an item comes with position 0. Any other is a seek.
+      if (typeof id !== 'string' || (typeof position === 'number' && position > 0)) return undefined;
       this.emit('queue', { action: 'play', id });
       return null;
     }
