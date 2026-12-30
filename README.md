@@ -4,6 +4,14 @@ BeoLink Multiroom for Node.js. It makes a room a product on the BeoLink network,
 
 Its only dependency is `ws`. Not affiliated with Bang & Olufsen.
 
+## Install
+
+```sh
+npm install @sonn-audio/node-beolink
+```
+
+It needs Node.js 22 or later, and is an ES module.
+
 ## Use
 
 ```ts
