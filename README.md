@@ -158,8 +158,10 @@ const address = '192.168.1.10';
 const publisher = new MdnsDiscovery(address);
 const kitchen = new AppProduct({ name: 'Kitchen', serial: '90000001', address, port: 8081, publisher, sources: [{ id: 'turntable', name: 'Turntable' }] });
 kitchen.on('source', (id) => {}); // chosen in the app
-kitchen.on('command', (command) => {}); // play, pause, stop, next or previous
+kitchen.on('command', (command) => {}); // play, pause, stop, next, previous, shuffle or repeat
 kitchen.on('level', (level) => kitchen.setVolume(level)); // 0 to 100
+kitchen.on('muted', (muted) => {});
+kitchen.on('off', () => {}); // turned off in the app
 await kitchen.start();
 
 kitchen.setPlaying({ source: 'turntable', state: 'play', kind: 'music', track: { title: 'So What', artist: 'Miles Davis', duration: 562 }, position: 7 });
@@ -167,7 +169,9 @@ kitchen.setPlaying({ source: 'turntable', state: 'play', kind: 'music', track: {
 
 `kind` is `music`, `radio` or `linein`. The app has a pause button for the first two, and mutes a line-in instead.
 
-With music the app also shows a queue. Give it one with the option `queue`, a function that returns a part of it: `(start, count) => ({ items, total, current })`, or null when what plays does not come from a queue. Call `queueChanged()` when something in it changed. What the app wants done to it comes as the event `queue`: `play`, `remove`, `move` or `clear`. 
+`setListeners({ available, playing })` tells the app which products can play along, and which do, by their jid. What the user changes there comes as `join` and `leave`, with the jid of the product.
+
+With music the app also shows a queue. Give it one with the option `queue`, a function that returns a part of it: `(start, count) => ({ items, total, current })`, or null when what plays does not come from a queue. Call `queueChanged()` when something in it changed. What the app wants done to it comes as the event `queue`: `play`, `remove`, `move` or `clear`.
 
 The app also browses the media servers (DLNA) on the network. With a `ConnectCore` it can put their tracks in the queue: tell which ones you can play with the option `plays`, `(url) => boolean`, and each comes as the change `add`, with its `url`, its `index` and whether to `play` it now. A `ConnectCore` also has the event `seek`, in seconds.
 
@@ -183,12 +187,16 @@ kitchen.on('borrow', ({ jid, source }) => room.listen(jid, source.id)); // `room
 A `ConnectCore` is the same room as a Beoconnect Core. It has the methods and events of an `AppProduct`, and one of its sources can be a CD changer such as the BeoSound 9000: the app then has its menu with the six discs.
 
 ```ts
+import { ConnectCore } from '@sonn-audio/node-beolink';
+
 const living = new ConnectCore({ name: 'Living room', serial: '90000002', address, port: 8082, publisher, sources: [{ id: 'bs9000', name: 'BeoSound 9000', discs: true }] });
 living.on('disc', (id, disc) => {}); // 1 to 6
 await living.start();
 
 living.setPlaying({ source: 'bs9000', state: 'play', kind: 'linein', track: { title: 'BeoSound 9000', disc: 5, number: 3 }, position: 0 });
 ```
+
+The buttons one to four of the app are the first four in the list: the sources in the order you give them, then the borrowed ones.
 
 With `speakers: { type: 'Beolab 50', serial: '…' }` the app knows of a pair on USB, and offers to set them up, which puts the pair under this product. `speakers` tells when that was done; pass what it gives (`linked`) from then on. The serial number is that of the pair itself.
 
@@ -204,12 +212,14 @@ Give every room a serial number and a port of its own, and keep them: the app di
 | Registering, session, audio | works with a BeoSound Core as leader and a BeoVision Eclipse as keeper |
 | Playing to other products | works with a BeoSound Shape and a BeoVision Eclipse; also both at once |
 | Sources the products choose | tried with a BeoSound Shape and one source at a time: choosing, radio news, next, previous, pause and play; several products at once only in the tests |
-| Playing a source of a product | works with the line input of a BeoSound Core and the radio of a BeoSound Shape |
+| Playing a source of a product | works with the line input of a BeoSound Core and the radio of a BeoSound Shape; the HDMI input of a BeoVision Eclipse sends its audio too |
 | Following the PTP clock | works with a real product as master |
 | Several rooms on one address | works; a leader sends one stream to an address, and names only one of the rooms there as listener |
 | Mozart products (Beosound Level, Balance, ...) as leader | not tried; expected to use this same transport for older listeners |
 | A room in the B&O app | adding, several rooms on one address, choosing a source, play and stop work with version 7.10 of the app; skipping, volume and what plays are not seen there yet |
 | A room with a CD changer | adding it, its menu and choosing the changer work in the app, with the other half of the product on a port of its own; choosing a disc was seen with a trial version |
+| Speakers on USB | setting up a pair of BeoLab 50 in the app works, and makes it one product |
+| The queue and media servers in the app | tried with the requests the app sends, not with the app itself |
 | Networks without a product that keeps the configuration | not known |
 
 The rooms of a `Beolink` do not show up in the B&O app; that is what an `AppProduct` is for.
