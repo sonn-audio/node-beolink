@@ -1,6 +1,6 @@
 {
   "name": "@sonn-audio/node-beolink",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "BeoLink Multiroom for Node.js: play to Bang & Olufsen products, and be a room they can play to.",
   "type": "module",
   "exports": {
@@ -10,20 +10,32 @@
     }
   },
   "types": "./dist/index.d.ts",
-  "files": ["dist", "!dist/**/*.test.*", "README.md", "LICENSE"],
+  "files": [
+    "dist",
+    "!dist/**/*.test.*",
+    "README.md",
+    "LICENSE"
+  ],
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "clean": "rm -rf dist",
     "test": "npm run build && node --test 'dist/*.test.js'",
     "prepare": "npm run build"
   },
-  "keywords": ["beolink", "bang-olufsen", "multiroom", "audio"],
+  "keywords": [
+    "beolink",
+    "bang-olufsen",
+    "multiroom",
+    "audio"
+  ],
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/sonn-audio/node-beolink.git"
   },
-  "engines": { "node": ">=22" },
+  "engines": {
+    "node": ">=22"
+  },
   "devDependencies": {
     "@types/node": "^22",
     "@types/ws": "^8.18.2",
