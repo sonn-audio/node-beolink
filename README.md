@@ -198,7 +198,7 @@ living.setPlaying({ source: 'bs9000', state: 'play', kind: 'linein', track: { ti
 
 The buttons one to four of the app are the first four in the list: the sources in the order you give them, then the borrowed ones.
 
-With `speakers: { type: 'Beolab 50', serial: '…' }` the app knows of a pair on USB, and offers to set them up, which puts the pair under this product. `speakers` tells when that was done; pass what it gives (`linked`) from then on. The serial number is that of the pair itself.
+With `speakers: { type: 'Beolab 50', serial: '…' }` the app knows of a pair of BeoLab 50/90 on USB (`type` is `Beolab 50` or `Beolab 90`, written like that), and offers to set them up, which puts the pair under this product. `speakers` tells when that was done; pass what it gives (`linked`) from then on. The serial number is that of the pair itself.
 
 The app asks everything of such a product on port 80 and 9339, whatever is announced. So there can be one on an address, `start` fails when one of those ports is taken (`ConnectCore.fits(address)` tells beforehand), and the process has to be allowed to open port 80. On macOS it then listens on all addresses.
 
@@ -218,7 +218,7 @@ Give every room a serial number and a port of its own, and keep them: the app di
 | Mozart products (Beosound Level, Balance, ...) as leader | not tried; expected to use this same transport for older listeners |
 | A room in the B&O app | adding, several rooms on one address, choosing a source, play and stop work with version 7.10 of the app; skipping, volume and what plays are not seen there yet |
 | A room with a CD changer | adding it, its menu and choosing the changer work in the app, with the other half of the product on a port of its own; choosing a disc was seen with a trial version |
-| Speakers on USB | setting up a pair of BeoLab 50 in the app works, and makes it one product |
+| BeoLab 50/90 on USB | setting up a pair in the app works, and makes it one product; tried with the 50, which is technically the same as the 90 |
 | The queue and media servers in the app | tried with the requests the app sends, not with the app itself |
 | Networks without a product that keeps the configuration | not known |
 
